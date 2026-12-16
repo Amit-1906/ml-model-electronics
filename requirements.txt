@@ -1,32 +1,29 @@
-# Backend + ML runtime dependencies
+# ---------------------------------------------------------------------------
+# Backend runtime + ML inference dependencies (Vercel-deployable).
+# Kept slim on purpose: NO torch / tensorflow / shap / matplotlib / alembic,
+# which are too large for the Vercel Python function size limit and are only
+# needed for training (see requirements-dev.txt). The inference path
+# (feature extraction + model loading + prediction) is fully covered below.
+# ---------------------------------------------------------------------------
+
+# Web framework / API
 fastapi==0.115.5
 uvicorn[standard]==0.32.1
 pydantic==2.9.2
 pydantic-settings==2.6.1
 sqlalchemy==2.0.36
-alembic==1.14.0
 psycopg[binary]==3.2.3
 python-jose[cryptography]==3.3.0
 passlib[bcrypt]==1.7.4
 python-multipart==0.0.17
 paho-mqtt==2.1.0
 websockets==14.1
-redis==5.2.0
 
-# Data / signal processing / ML
+# ML inference runtime
 numpy==1.26.4
 pandas==2.2.3
 scipy==1.14.1
 PyWavelets==1.7.0
 scikit-learn==1.5.2
 xgboost==2.1.3
-imbalanced-learn==0.12.3
-torch==2.5.1
-shap==0.46.0
-matplotlib==3.9.2
 joblib==1.4.2
-
-# Dev / test
-pytest==8.3.3
-pytest-asyncio==0.24.0
-httpx==0.27.2

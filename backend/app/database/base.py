@@ -1,7 +1,10 @@
 """SQLAlchemy engine, session and declarative base.
 
-Uses PostgreSQL in production; falls back to an isolated in-memory SQLite for
-tests so they never inherit stale rows from a previous run.
+Production uses PostgreSQL (set DATABASE_URL). When no real Postgres is
+configured (e.g. a fresh Vercel deployment before external DB wiring, or local
+dev), the engine falls back to a local SQLite file so the API remains
+functional. On serverless platforms the SQLite fallback is non-persistent
+across invocations — set DATABASE_URL to an external PostgreSQL for persistence.
 """
 
 from __future__ import annotations
@@ -16,18 +19,30 @@ from backend.app.core.config import get_settings
 _settings = get_settings()
 
 
+def _is_postgres_configured(url: str) -> bool:
+    """A Postgres URL is considered configured only if it is not the placeholder."""
+    if not url or not url.startswith("postgresql"):
+        return False
+    # the default placeholder ships with "changeme" + "localhost"
+    if "changeme" in url and "localhost" in url:
+        return False
+    return True
+
+
 def _build_engine():
     url = _settings.database_url
+    # Tests use an isolated in-memory SQLite so they never inherit stale rows.
     if os.environ.get("APP_ENV") == "test" or os.environ.get("USE_SQLITE") == "1":
         from sqlalchemy.pool import StaticPool
         return create_engine("sqlite://", connect_args={"check_same_thread": False},
                              poolclass=StaticPool)
-    try:
-        eng = create_engine(url, pool_pre_ping=True)
-        return eng
-    except Exception:
-        url = "sqlite:///./pv_faults_dev.db"
-        return create_engine(url, connect_args={"check_same_thread": False})
+    if _is_postgres_configured(url):
+        try:
+            return create_engine(url, pool_pre_ping=True)
+        except Exception:
+            pass
+    # Fallback: local SQLite file (non-persistent on serverless platforms).
+    return create_engine("sqlite:///./pv_faults_dev.db", connect_args={"check_same_thread": False})
 
 
 engine = _build_engine()
@@ -44,5 +59,13 @@ def get_db():
 
 
 def init_db() -> None:
-    from backend.app.models import db as models  # noqa
-    Base.metadata.create_all(bind=engine)
+    """Create all tables (dev/test bootstrapping; use Alembic for prod migrations).
+
+    Wrapped so a transient DB connectivity issue at cold start never crashes the
+    API — endpoints that touch the DB will surface the error per-request instead.
+    """
+    try:
+        from backend.app.models import db as models  # noqa: F401  (register models)
+        Base.metadata.create_all(bind=engine)
+    except Exception:
+        pass

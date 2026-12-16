@@ -1,18 +1,18 @@
 import { Routes, Route, Navigate } from "react-router-dom";
 import Layout from "./components/Layout";
-import Login from "pages/Login";
-import Overview from "pages/Overview";
-import LiveMonitoring from "pages/LiveMonitoring";
-import FaultDetection from "pages/FaultDetection";
-import SignalLab from "pages/SignalLab";
-import Sites from "pages/Sites";
-import Devices from "pages/Devices";
-import Analytics from "pages/Analytics";
-import Datasets from "pages/Datasets";
-import ModelLab from "pages/ModelLab";
-import ModelComparison from "pages/ModelComparison";
-import Reports from "pages/Reports";
-import Settings from "pages/Settings";
+import Login from "./pages/Login";
+import Overview from "./pages/Overview";
+import LiveMonitoring from "./pages/LiveMonitoring";
+import FaultDetection from "./pages/FaultDetection";
+import SignalLab from "./pages/SignalLab";
+import Sites from "./pages/Sites";
+import Devices from "./pages/Devices";
+import Analytics from "./pages/Analytics";
+import Datasets from "./pages/Datasets";
+import ModelLab from "./pages/ModelLab";
+import ModelComparison from "./pages/ModelComparison";
+import Reports from "./pages/Reports";
+import Settings from "./pages/Settings";
 
 function Guard({ children }: { children: JSX.Element }) {
   const token = localStorage.getItem("pv-token");

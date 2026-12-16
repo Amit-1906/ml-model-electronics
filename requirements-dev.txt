@@ -1,0 +1,23 @@
+# ---------------------------------------------------------------------------
+# Development / training dependencies. NOT deployed to Vercel.
+# Install on top of requirements.txt for local training, deep models, SHAP,
+# database migrations and tests:
+#     pip install -r requirements-dev.txt
+# ---------------------------------------------------------------------------
+-r requirements.txt
+
+# Deep learning models (1D-CNN, LSTM, CNN-LSTM, Autoencoder).
+# Trainers fall back to a sklearn NearestCentroid/PCA path if absent.
+torch==2.5.1
+
+# Explainability (SHAP). Falls back to model-native importance if absent.
+shap==0.46.0
+
+# Database migrations + plotting
+alembic==1.14.0
+matplotlib==3.9.2
+
+# Testing
+pytest==8.3.3
+pytest-asyncio==0.24.0
+httpx==0.27.2

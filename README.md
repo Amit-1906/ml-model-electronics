@@ -35,14 +35,14 @@ ml-model-electronics/
 ├── research/                # literature review, dataset docs, experimental design, technical report
 ├── tests/                   # ML + backend integration tests
 ├── infrastructure/          # mosquitto config
-├── docker-compose.yml, alembic.ini, requirements.txt
+├── docker-compose.yml, alembic.ini, requirements.txt, vercel.json
 ```
 
 ## Quick start
 
 ### 1. Backend + ML
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # runtime + training + test deps
 cp .env.example .env
 # train models on the labelled synthetic generator (works offline)
 PYTHONPATH=. python -m scripts.train --dataset synthetic-pv-dev \
@@ -110,8 +110,95 @@ All metrics are computed from actual evaluation runs (nothing hardcoded).
 
 ## Testing
 ```bash
+pip install -r requirements-dev.txt   # runtime + training + test deps
 PYTHONPATH=. APP_ENV=test USE_SQLITE=1 python -m pytest tests/ -q
 ```
+
+Frontend production build:
+```bash
+cd frontend && npm install && npm run build      # outputs frontend/dist
+cd frontend && npm run typecheck                 # optional TS type-check
+```
+
+Backend import / startup check:
+```bash
+PYTHONPATH=. APP_ENV=development python -c "from backend.app.main import app; print('OK', len(app.routes), 'routes')"
+```
+
+## Vercel Services deployment
+
+This repository is configured for **Vercel Services** (Beta) — two services in
+one project, deployed from a single `vercel.json`:
+
+| Service | Root | Framework | Entrypoint | Responsibility |
+|---------|------|-----------|------------|----------------|
+| `app` | `.` | FastAPI (Python) | `backend.app.main:app` | backend API, ML inference, DB, auth |
+| `frontend` | `frontend` | Vite (React) | — | dashboard SPA |
+
+`vercel.json` (top-level rewrites, evaluated in order — API before the catch-all):
+
+```json
+{
+  "services": {
+    "app": { "root": ".", "entrypoint": "backend.app.main:app" },
+    "frontend": { "root": "frontend" }
+  },
+  "rewrites": [
+    { "source": "/api", "destination": { "service": "app" } },
+    { "source": "/api/(.*)", "destination": { "service": "app" } },
+    { "source": "/ws/(.*)", "destination": { "service": "app" } },
+    { "source": "/(.*)", "destination": { "service": "frontend" } }
+  ]
+}
+```
+
+| Public route | Destination |
+|---|---|
+| `/` and all non-API routes | `frontend` (SPA) |
+| `/api`, `/api/*` | `app` (FastAPI) |
+| `/ws/*` | `app` (WebSocket, duration-limited) |
+
+**Service bindings:** none required. The browser SPA uses same-origin relative
+paths (`/api/v1/...` via `VITE_API_BASE_URL=/api/v1`), so no private service
+binding or internal hostname is needed. No backend secrets are exposed via
+`VITE_*` variables.
+
+### Deploy steps
+1. Push the repo to GitHub (done — `main` branch).
+2. In Vercel, **Create Project → Import** the `Amit-1906/ml-model-electronics` repo.
+3. Vercel reads `vercel.json` and builds both services automatically.
+4. Set environment variables (see `.env.example`): at minimum `JWT_SECRET`,
+   and `DATABASE_URL` pointing at an external PostgreSQL for persistence.
+5. Deploy. The frontend is served at `/`; the API at `/api/v1/*`.
+
+### Vercel deployment limitations (read before relying on it)
+Vercel runs the backend as a Python serverless function — it is **not** a
+substitute for persistent infrastructure:
+
+- **External PostgreSQL required** for persistent telemetry/predictions. Without
+  `DATABASE_URL` the backend falls back to non-persistent SQLite (writes do not
+  survive across invocations). Use Neon / Supabase / Railway Postgres.
+- **External MQTT broker required** for ESP32 live ingestion (Vercel cannot run
+  a persistent broker). Use HiveMQ Cloud or a Mosquitto VPS. REST ingestion
+  (`POST /api/v1/telemetry/ingest`) works without a broker.
+- **ML training must run off-Vercel** (10s function timeout, no long-lived
+  background threads). Train locally with `python -m scripts.train`, then make
+  the artifact available to `MODEL_ARTIFACT_DIR`. Until a validated model is
+  present, `/api/v1/predictions/analyze` returns HTTP 503 with a clear message.
+- **WebSockets** are supported but duration-limited; clients must reconnect.
+- **Function size cap 500MB** — `requirements.txt` is kept slim (no torch/
+  tensorflow/shap). Heavy training deps live in `requirements-dev.txt`.
+
+## Known limitations
+
+- Research datasets (GPVS, FHC, TECNALIA, NREL PVDAQ) require **manual
+  download** from their sources; loaders accept `--path`.
+- Deep models (1D-CNN/LSTM/CNN-LSTM) and the autoencoder use TensorFlow when
+  installed, else fall back to a documented sklearn path.
+- SHAP is used when installed, else feature importance falls back to
+  model-native (`feature_importances_` / `coef_`).
+- ESP32 firmware is provided and documented but not tested against physical
+  hardware in this build.
 
 ## License
 MIT — see [LICENSE](LICENSE).

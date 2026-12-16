@@ -28,9 +28,17 @@ _settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
-    logger.info("Database initialised")
-    start_mqtt()
+    # Both steps are best-effort so a missing external DB or MQTT broker on a
+    # serverless platform (e.g. Vercel) never prevents the API from booting.
+    try:
+        init_db()
+        logger.info("Database initialised")
+    except Exception as e:  # pragma: no cover
+        logger.warning("init_db skipped: %s", e)
+    try:
+        start_mqtt()
+    except Exception as e:  # pragma: no cover
+        logger.warning("MQTT start skipped: %s", e)
     yield
 
 
@@ -52,6 +60,7 @@ for r in (auth.router, devices.router, telemetry.router, predictions.router,
     app.include_router(r, prefix=prefix)
 
 
+# ---- WebSocket for live updates ------------------------------------------
 class _ConnectionManager:
     def __init__(self):
         self.active: list[WebSocket] = []

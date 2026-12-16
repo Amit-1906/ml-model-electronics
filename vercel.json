@@ -3,10 +3,12 @@
   "services": {
     "app": {
       "root": ".",
+      "framework": "fastapi",
       "entrypoint": "backend.app.main:app"
     },
     "frontend": {
-      "root": "frontend"
+      "root": "frontend",
+      "framework": "vite"
     }
   },
   "rewrites": [

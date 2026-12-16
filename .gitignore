@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.env
+*.db
+*.sqlite3
+
+# ML artifacts
+ml/model_registry/artifacts/*
+!ml/model_registry/artifacts/.gitkeep
+ml/training/runs/*
+!ml/training/runs/.gitkeep
+data/raw/*
+data/processed/*
+!data/.gitkeep
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/build/
+.next/
+*.log
+npm-debug.log*
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+Thumbs.db
+
+# Notebooks
+.ipynb_checkpoints/

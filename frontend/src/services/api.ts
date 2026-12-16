@@ -55,11 +55,16 @@ export const endpoints = {
   models: () => api.get("/models"),
   modelPerformance: () => api.get("/models/performance"),
   datasets: () => api.get("/datasets"),
-  uploadDataset: (file: File, dataset_id: string) => {
+  uploadDataset: (file: File, dataset_id: string, onProgress?: (pct: number) => void) => {
     const fd = new FormData();
     fd.append("file", file);
+    // Do NOT set Content-Type manually — the browser must set
+    // multipart/form-data; boundary=... itself, otherwise the backend cannot
+    // parse the multipart body and the upload fails.
     return api.post(`/datasets/upload?dataset_id=${dataset_id}`, fd, {
-      headers: { "Content-Type": "multipart/form-data" },
+      onUploadProgress: (ev) => {
+        if (onProgress && ev.total) onProgress(Math.round((ev.loaded / ev.total) * 100));
+      },
     });
   },
   startTraining: (p: Record<string, unknown>) => api.post("/training/start", p),

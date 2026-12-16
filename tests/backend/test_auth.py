@@ -98,13 +98,16 @@ def test_registered_user_can_login(client):
     r = _login(client, "loginme", "Password123")
     assert r.status_code == 200
     token = r.json()["access_token"]
-    # token must grant access to a protected endpoint
-    me_devices = client.get("/api/v1/devices", headers={"Authorization": f"Bearer {token}"})
-    assert me_devices.status_code == 200
+    # token must grant access to a PROTECTED write endpoint (reads are public)
+    me = client.post("/api/v1/devices/register",
+                     json={"device_id": "loginme-dev", "site_id": "site-x"},
+                     headers={"Authorization": f"Bearer {token}"})
+    assert me.status_code == 200, me.text
 
 
 def test_protected_endpoint_without_token_rejected(client):
-    r = client.get("/api/v1/devices")
+    # Write endpoints remain protected; reads are public (see test_api.py).
+    r = client.post("/api/v1/devices/register", json={"device_id": "x", "site_id": "y"})
     assert r.status_code in (401, 403)
 
 

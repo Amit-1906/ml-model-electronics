@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route } from "react-router-dom";
 import Layout from "./components/Layout";
 import Login from "./pages/Login";
 import Overview from "./pages/Overview";
@@ -14,17 +14,13 @@ import ModelComparison from "./pages/ModelComparison";
 import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
 
-function Guard({ children }: { children: JSX.Element }) {
-  const token = localStorage.getItem("pv-token");
-  if (!token) return <Navigate to="/login" replace />;
-  return children;
-}
-
 export default function App() {
   return (
     <Routes>
+      {/* /login is reachable directly for admin/operator sign-in, but is NOT
+          forced on public visitors — the dashboard loads at / without auth. */}
       <Route path="/login" element={<Login />} />
-      <Route path="/*" element={<Guard><Layout><Routes>
+      <Route path="/*" element={<Layout><Routes>
         <Route path="/" element={<Overview />} />
         <Route path="/live" element={<LiveMonitoring />} />
         <Route path="/faults" element={<FaultDetection />} />
@@ -37,7 +33,7 @@ export default function App() {
         <Route path="/compare" element={<ModelComparison />} />
         <Route path="/reports" element={<Reports />} />
         <Route path="/settings" element={<Settings />} />
-      </Routes></Layout></Guard>} />
+      </Routes></Layout>} />
     </Routes>
   );
 }

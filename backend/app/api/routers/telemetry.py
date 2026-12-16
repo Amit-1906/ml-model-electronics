@@ -18,7 +18,7 @@ def ingest(payload: TelemetryIn, db: Session = Depends(get_db), _user=Depends(ge
 
 
 @router.get("/latest", response_model=Optional[TelemetryOut])
-def latest(device_id: str = Query(...), db: Session = Depends(get_db), _user=Depends(get_current_user)):
+def latest(device_id: str = Query(...), db: Session = Depends(get_db)):
     r = get_latest(db, device_id)
     return TelemetryOut.model_validate(r, from_attributes=True) if r else None
 
@@ -26,6 +26,6 @@ def latest(device_id: str = Query(...), db: Session = Depends(get_db), _user=Dep
 @router.get("/history", response_model=List[TelemetryOut])
 def history(device_id: str = Query(...), minutes: int = Query(60, ge=1, le=1440),
             limit: int = Query(1000, ge=1, le=10000),
-            db: Session = Depends(get_db), _user=Depends(get_current_user)):
+            db: Session = Depends(get_db)):
     rows = get_history(db, device_id, minutes, limit)
     return [TelemetryOut.model_validate(r, from_attributes=True) for r in rows]

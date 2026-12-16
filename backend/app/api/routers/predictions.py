@@ -20,12 +20,13 @@ def analyze(req: PredictionRequest, db: Session = Depends(get_db), _user=Depends
         pred = run_prediction(req, db)
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
+    # evaluate alerts (never auto-controls equipment)
     evaluate_and_alert(db, req.site_id, req.device_id, pred)
     return pred
 
 
 @router.get("/history", response_model=List[dict])
-def history(limit: int = 100, db: Session = Depends(get_db), _user=Depends(get_current_user)):
+def history(limit: int = 100, db: Session = Depends(get_db)):
     from backend.app.models.db import Prediction
     rows = db.query(Prediction).order_by(Prediction.timestamp.desc()).limit(limit).all()
     return [{

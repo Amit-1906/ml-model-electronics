@@ -11,18 +11,14 @@ api.interceptors.request.use((cfg) => {
   return cfg;
 });
 
-// On 401 (token missing/invalid/expired) clear the stale token and send the
-// user back to /login — but never while already on the login page, so a wrong
-// password during sign-in just shows an inline error instead of redirecting.
+// On 401 (stale/invalid token) clear the token but do NOT redirect. Public
+// pages remain accessible (read APIs are public) and protected write-action
+// errors surface inline in the page. Admins/operators can re-sign-in at /login.
 api.interceptors.response.use(
   (r) => r,
   (err) => {
-    if (err?.response?.status === 401) {
-      const onLoginPage = typeof window !== "undefined" && window.location.pathname.startsWith("/login");
-      if (!onLoginPage) {
-        localStorage.removeItem("pv-token");
-        window.location.href = "/login";
-      }
+    if (err?.response?.status === 401 && localStorage.getItem("pv-token")) {
+      localStorage.removeItem("pv-token");
     }
     return Promise.reject(err);
   }

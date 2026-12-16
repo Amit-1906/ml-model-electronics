@@ -17,6 +17,7 @@ _settings = get_settings()
 @router.post("/upload", response_model=DatasetOut)
 async def upload(file: UploadFile = File(...), dataset_id: str = "uploaded",
                  db: Session = Depends(get_db), _user=Depends(get_current_user)):
+    # Reject anything that is not a CSV/MAT/parquet to avoid arbitrary file uploads.
     allowed = {".csv", ".mat", ".parquet", ".xlsx"}
     ext = os.path.splitext(file.filename)[1].lower()
     if ext not in allowed:
@@ -36,7 +37,7 @@ async def upload(file: UploadFile = File(...), dataset_id: str = "uploaded",
 
 
 @router.get("", response_model=List[DatasetOut])
-def list_datasets(db: Session = Depends(get_db), _user=Depends(get_current_user)):
+def list_datasets(db: Session = Depends(get_db)):
     rows = db.query(Dataset).all()
     return [DatasetOut(dataset_id=r.dataset_id, name=r.name, source_url=r.source_url,
                        measurement_source=r.measurement_source, n_records=r.n_records,

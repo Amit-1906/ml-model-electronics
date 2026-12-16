@@ -12,7 +12,8 @@ router = APIRouter(prefix="/devices", tags=["devices"])
 
 
 @router.post("/register", response_model=DeviceOut)
-def register_device(payload: DeviceRegister, db: Session = Depends(get_db), _user=Depends(get_current_user)):
+def register_device(payload: DeviceRegister, db: Session = Depends(get_db),
+                    _user=Depends(get_current_user)):
     site = db.query(SolarSite).filter(SolarSite.site_id == payload.site_id).first()
     if not site:
         site = SolarSite(site_id=payload.site_id, name=payload.site_id)
@@ -32,7 +33,7 @@ def register_device(payload: DeviceRegister, db: Session = Depends(get_db), _use
 
 
 @router.get("", response_model=List[DeviceOut])
-def list_devices(db: Session = Depends(get_db), _user=Depends(get_current_user)):
+def list_devices(db: Session = Depends(get_db)):
     devs = db.query(Device).all()
     out = []
     for d in devs:

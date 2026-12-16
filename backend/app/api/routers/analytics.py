@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from backend.app.api.deps import get_current_user
 from backend.app.database.base import get_db
 from backend.app.models.db import SolarSite, Device, SensorReading, FaultEvent
 from backend.app.schemas.models import AnalyticsOverview
@@ -10,7 +9,7 @@ router = APIRouter(prefix="/analytics", tags=["analytics"])
 
 
 @router.get("/overview", response_model=AnalyticsOverview)
-def overview(db: Session = Depends(get_db), _user=Depends(get_current_user)):
+def overview(db: Session = Depends(get_db)):
     total_sites = db.query(SolarSite).count()
     connected_devices = db.query(Device).filter(Device.is_online == True).count()
     latest_reading = db.query(SensorReading).order_by(SensorReading.timestamp.desc()).first()

@@ -12,7 +12,7 @@ router = APIRouter(prefix="/faults", tags=["faults"])
 
 @router.get("", response_model=List[dict])
 def list_faults(limit: int = Query(100, ge=1, le=1000),
-                db: Session = Depends(get_db), _user=Depends(get_current_user)):
+                db: Session = Depends(get_db)):
     rows = db.query(FaultEvent).order_by(FaultEvent.timestamp.desc()).limit(limit).all()
     return [{
         "id": r.id, "timestamp": r.timestamp.isoformat(), "site_id": r.site_id,

@@ -21,7 +21,11 @@ const NAV = [
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
-  const logout = () => { localStorage.removeItem("pv-token"); navigate("/login"); };
+  const token = typeof window !== "undefined" && localStorage.getItem("pv-token");
+  const logout = () => {
+    localStorage.removeItem("pv-token");
+    navigate("/");
+  };
   return (
     <div className="flex min-h-screen bg-slate-50 dark:bg-navy-950">
       <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white px-3 py-5 dark:border-navy-700/60 dark:bg-navy-900 lg:flex">
@@ -36,18 +40,29 @@ export default function Layout({ children }: { children: ReactNode }) {
         </div>
         <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto">
           {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.to === "/"}
-              className={({ isActive }) => `nav-link ${isActive ? "nav-link-active" : ""}`}>
+            <NavLink
+              key={n.to}
+              to={n.to}
+              end={n.to === "/"}
+              className={({ isActive }) => `nav-link ${isActive ? "nav-link-active" : ""}`}
+            >
               <span className="w-4 text-center text-slate-400">{n.icon}</span>
               <span>{n.label}</span>
             </NavLink>
           ))}
         </nav>
-        <button onClick={logout} className="nav-link mt-4"><LogOut size={16} /> <span>Sign out</span></button>
+        {token && (
+          <button onClick={logout} className="nav-link mt-4">
+            <LogOut size={16} /> <span>Sign out</span>
+          </button>
+        )}
       </aside>
+
       <div className="flex flex-1 flex-col">
         <header className="flex h-14 items-center justify-between border-b border-slate-200 bg-white/80 px-5 backdrop-blur dark:border-navy-700/60 dark:bg-navy-900/80">
-          <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">Photovoltaic Fault Detection & Classification</div>
+          <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+            Photovoltaic Fault Detection & Classification
+          </div>
           <button onClick={toggle} className="btn-ghost !px-2 !py-1.5" aria-label="toggle theme">
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </button>

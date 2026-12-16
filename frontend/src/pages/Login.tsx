@@ -2,22 +2,71 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { login, register } from "../services/api";
 
+type Mode = "login" | "register";
+
+// Turn any backend/network error into a clear, mode-appropriate message.
+function extractErr(e: unknown, mode: Mode): string {
+  const resp = (e as { response?: { status?: number; data?: { detail?: unknown } } }).response;
+  const detail = resp?.data?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (Array.isArray(detail) && detail.length) {
+    const msgs = detail.map((d: { msg?: string }) => d?.msg || "").filter(Boolean);
+    return msgs.join("; ") || "Invalid input.";
+  }
+  const status = resp?.status;
+  if (status === 401) return "Invalid username or password.";
+  if (status === 409) return "Username already exists.";
+  if (status === 422) return "Invalid input — username (3+ chars), valid email, password (8+ chars).";
+  if (status && status >= 500)
+    return mode === "register" ? "Registration failed: server error." : "Login failed: server error.";
+  if (!resp)
+    return mode === "register" ? "Registration failed: cannot reach server." : "Login failed: cannot reach server.";
+  return mode === "register" ? "Registration failed." : "Login failed.";
+}
+
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
 export default function Login() {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<Mode>("login");
   const [username, setUsername] = useState("engineer1");
   const [email, setEmail] = useState("engineer1@pv.io");
   const [password, setPassword] = useState("Password123");
   const [err, setErr] = useState("");
+  const [info, setInfo] = useState("");
   const nav = useNavigate();
 
+  const switchMode = (m: Mode) => {
+    setMode(m);
+    setErr("");        // clear stale errors when switching tabs
+    setInfo("");
+  };
+
   const submit = async (e: React.FormEvent) => {
-    e.preventDefault(); setErr("");
+    e.preventDefault();
+    setErr("");
+    setInfo("");
+
+    // Client-side validation (mirrors backend rules; gives clear messages).
+    if (username.trim().length < 3) return setErr("Username must be at least 3 characters.");
+    if (password.length < 8) return setErr("Password must be at least 8 characters.");
+    if (mode === "register" && !EMAIL_RE.test(email)) return setErr("Please enter a valid email address.");
+
+    if (mode === "register") {
+      try {
+        await register(username, email, password);
+      } catch (e) {
+        return setErr(extractErr(e, "register"));
+      }
+      setInfo("Account created — signing in…");
+    }
+
+    // Never navigate unless the backend actually returns a token.
     try {
-      if (mode === "register") await register(username, email, password);
-      await login(username, password); nav("/");
-    } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail || "Login failed";
-      setErr(msg);
+      await login(username, password);
+      nav("/");
+    } catch (e) {
+      const reason = extractErr(e, "login");
+      return setErr(mode === "register" ? `Account created, but sign-in failed: ${reason}` : reason);
     }
   };
 
@@ -33,16 +82,19 @@ export default function Login() {
         </div>
         <div className="mb-4 flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-navy-800">
           {(["login", "register"] as const).map((m) => (
-            <button key={m} type="button" onClick={() => setMode(m)}
-              className={`flex-1 rounded-md py-1.5 text-xs font-medium capitalize ${mode === m ? "bg-white text-electric shadow dark:bg-navy-700" : "text-slate-500"}`}>{m}</button>
+            <button key={m} type="button" onClick={() => switchMode(m)}
+              className={`flex-1 rounded-md py-1.5 text-xs font-medium capitalize ${mode === m ? "bg-white text-electric shadow dark:bg-navy-700" : "text-slate-500"}`}>
+              {m}
+            </button>
           ))}
         </div>
         <Field label="Username" value={username} onChange={setUsername} />
         {mode === "register" && <Field label="Email" value={email} onChange={setEmail} type="email" />}
         <Field label="Password" value={password} onChange={setPassword} type="password" />
         {err && <div className="mb-3 text-xs text-red-400">{err}</div>}
+        {info && <div className="mb-3 text-xs text-signal">{info}</div>}
         <button className="btn w-full justify-center">{mode === "login" ? "Sign in" : "Create account"}</button>
-        <p className="mt-3 text-center text-[11px] text-slate-500">Demo: engineer1 / Password123</p>
+        <p className="mt-3 text-center text-[11px] text-slate-500">Demo credentials: engineer1 / Password123</p>
       </form>
     </div>
   );

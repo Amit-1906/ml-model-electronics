@@ -15,7 +15,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.core.config import get_settings
-from backend.app.database.base import init_db
+from backend.app.database.base import init_db, seed_demo_user
 from backend.app.api.routers import (
     auth, devices, telemetry, predictions, faults, analytics, models, datasets, training, system
 )
@@ -32,7 +32,8 @@ async def lifespan(app: FastAPI):
     # serverless platform (e.g. Vercel) never prevents the API from booting.
     try:
         init_db()
-        logger.info("Database initialised")
+        seed_demo_user()
+        logger.info("Database initialised (demo user ensured)")
     except Exception as e:  # pragma: no cover
         logger.warning("init_db skipped: %s", e)
     try:

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class UserCreate(BaseModel):
@@ -19,6 +23,13 @@ class UserCreate(BaseModel):
     password: str = Field(min_length=8)
     role: str = "viewer"
 
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, v: str) -> str:
+        if not v or not _EMAIL_RE.match(v):
+            raise ValueError("invalid email format")
+        return v
+
 
 class UserOut(BaseModel):
     id: int
@@ -26,6 +37,7 @@ class UserOut(BaseModel):
     email: str
     role: str
     is_active: bool
+
     class Config:
         from_attributes = True
 
@@ -45,6 +57,7 @@ class DeviceOut(BaseModel):
     firmware_version: Optional[str]
     is_online: bool
     last_seen: Optional[datetime]
+
     class Config:
         from_attributes = True
 
@@ -58,7 +71,7 @@ class TelemetryIn(BaseModel):
     power: Optional[float] = None
     temperature: Optional[float] = None
     irradiance: Optional[float] = None
-    source: str = "live"
+    source: str = "live"            # live | dataset_replay | synthetic
     dataset_id: Optional[str] = None
 
 
@@ -74,6 +87,7 @@ class TelemetryOut(BaseModel):
     irradiance: Optional[float]
     source: str
     data_quality: str
+
     class Config:
         from_attributes = True
 
@@ -107,6 +121,7 @@ class FaultOut(BaseModel):
     model_version: Optional[str]
     acknowledged: bool
     resolved: bool
+
     class Config:
         from_attributes = True
 
@@ -130,6 +145,7 @@ class DatasetOut(BaseModel):
     measurement_source: str
     n_records: int
     quality_report: Optional[Dict[str, Any]]
+
     class Config:
         from_attributes = True
 
@@ -158,6 +174,7 @@ class ModelOut(BaseModel):
     training_dataset: str
     status: str
     validation_performance: Optional[Dict[str, Any]]
+
     class Config:
         from_attributes = True
 

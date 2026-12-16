@@ -69,3 +69,28 @@ def init_db() -> None:
         Base.metadata.create_all(bind=engine)
     except Exception:
         pass
+
+
+def seed_demo_user() -> None:
+    """Idempotently create the documented demo user (engineer1 / Password123).
+
+    Runs at startup so the credentials shown in the login UI actually work on a
+    fresh database. Safe to call on every cold start: it only inserts when the
+    user is missing. On serverless platforms without an external DB the seed is
+    non-persistent; with a real DATABASE_URL it persists.
+    """
+    try:
+        from backend.app.models.db import User
+        from backend.app.core.security import hash_password
+        db = SessionLocal()
+        try:
+            if not db.query(User).filter(User.username == "engineer1").first():
+                db.add(User(
+                    username="engineer1", email="engineer1@pv.io",
+                    hashed_password=hash_password("Password123"), role="engineer",
+                ))
+                db.commit()
+        finally:
+            db.close()
+    except Exception:
+        pass

@@ -35,14 +35,14 @@ ml-model-electronics/
 ├── research/                # literature review, dataset docs, experimental design, technical report
 ├── tests/                   # ML + backend integration tests
 ├── infrastructure/          # mosquitto config
-├── docker-compose.yml, alembic.ini, requirements.txt, vercel.json
+├── docker-compose.yml, alembic.ini, requirements.txt
 ```
 
 ## Quick start
 
 ### 1. Backend + ML
 ```bash
-pip install -r requirements-dev.txt   # runtime + training + test deps
+pip install -r requirements.txt
 cp .env.example .env
 # train models on the labelled synthetic generator (works offline)
 PYTHONPATH=. python -m scripts.train --dataset synthetic-pv-dev \
@@ -140,8 +140,8 @@ one project, deployed from a single `vercel.json`:
 ```json
 {
   "services": {
-    "app": { "root": ".", "entrypoint": "backend.app.main:app" },
-    "frontend": { "root": "frontend" }
+    "app": { "root": ".", "framework": "fastapi", "entrypoint": "backend.app.main:app" },
+    "frontend": { "root": "frontend", "framework": "vite" }
   },
   "rewrites": [
     { "source": "/api", "destination": { "service": "app" } },
@@ -175,9 +175,11 @@ binding or internal hostname is needed. No backend secrets are exposed via
 Vercel runs the backend as a Python serverless function — it is **not** a
 substitute for persistent infrastructure:
 
-- **External PostgreSQL required** for persistent telemetry/predictions. Without
-  `DATABASE_URL` the backend falls back to non-persistent SQLite (writes do not
-  survive across invocations). Use Neon / Supabase / Railway Postgres.
+- **External PostgreSQL required** for persistent telemetry/predictions and
+  registered users. Without `DATABASE_URL` the backend falls back to a
+  non-persistent SQLite file in `/tmp` (writable on serverless) — the demo
+  login works, but newly registered users do not survive across cold starts.
+  Use Neon / Supabase / Railway Postgres for persistence.
 - **External MQTT broker required** for ESP32 live ingestion (Vercel cannot run
   a persistent broker). Use HiveMQ Cloud or a Mosquitto VPS. REST ingestion
   (`POST /api/v1/telemetry/ingest`) works without a broker.

@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pv
+      POSTGRES_PASSWORD: changeme
+      POSTGRES_DB: pv_faults
+    ports: ["5432:5432"]
+    volumes: [pv_db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pv"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  mqtt:
+    image: eclipse-mosquitto:2
+    ports: ["1883:1883", "9001:9001"]
+    volumes: ["./infrastructure/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://pv:changeme@db:5432/pv_faults
+      MQTT_BROKER_HOST: mqtt
+      MQTT_BROKER_PORT: 1883
+      MODEL_ARTIFACT_DIR: /app/ml/model_registry/artifacts
+      APP_ENV: production
+    ports: ["8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+      mqtt: { condition: service_started }
+    volumes:
+      - ./ml/model_registry/artifacts:/app/ml/model_registry/artifacts
+      - ./data:/app/data
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports: ["3000:80"]
+    depends_on: [backend]
+volumes:
+  pv_db:

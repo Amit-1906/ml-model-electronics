@@ -1,3 +1,24 @@
+[project]
+name = "pv-fault-platform"
+version = "0.2.0"
+description = "Machine Learning-Based Solar Photovoltaic Fault Detection and Classification"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi==0.115.5",
+    "uvicorn[standard]==0.32.1",
+    "pydantic==2.9.2",
+    "pydantic-settings==2.6.1",
+    "sqlalchemy==2.0.36",
+    "psycopg[binary]==3.2.3",
+    "python-jose[cryptography]==3.3.0",
+    "bcrypt>=4.0.0,<6.0.0",
+    "python-multipart==0.0.17",
+    "paho-mqtt==2.1.0",
+    "websockets==14.1",
+    "numpy==1.26.4",
+    "joblib==1.4.2",
+]
+
 [tool.vercel]
 entrypoint = "backend.app.main:app"
 

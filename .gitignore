@@ -9,6 +9,8 @@ dist/
 venv/
 env/
 .env
+.env.local
+.vercel/
 *.db
 *.sqlite3
 
@@ -40,3 +42,5 @@ Thumbs.db
 
 # Notebooks
 .ipynb_checkpoints/
+.vercel
+.env*

@@ -177,3 +177,38 @@ def test_upload_9col_pv_csv_and_preview_and_preprocess(client):
     sa = client.post("/api/v1/datasets/pv9col/signal-analysis", json={"column": "voltage", "filter_method": "lowpass"})
     assert sa.status_code == 200, sa.text
     assert len(sa.json()["spectrum"]) > 1
+
+
+def test_upload_missing_values_and_duplicates_profiled(client):
+    h = _auth(client)
+    csv_data = (
+        b"timestamp,voltage_v,current_a,power_w,irradiance_w_m2,module_temperature_c,notes\n"
+        b"2025-01-01T10:00:00Z,31.0,4.5,139.5,800,35.0,ok\n"
+        b"2025-01-01T10:00:00Z,31.0,4.5,139.5,800,35.0,ok\n"
+        b"2025-01-01T10:01:00Z,,4.4,136.4,790,,missing_v_and_t\n"
+    )
+    r = client.post(
+        "/api/v1/datasets/upload?dataset_id=missdup1",
+        files=[_csv("missdup.csv", csv_data)],
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    qr = r.json()["quality_report"]
+    assert qr["n_rows"] == 3
+    assert qr["n_duplicates"] == 1
+    assert qr["missing_values"]["voltage_v"] == 1
+    assert qr["missing_values"]["module_temperature_c"] == 1
+    assert qr["total_missing"] == 2
+    assert qr["quality_status"] == "warn"
+
+
+def test_upload_exceeding_size_limit_returns_413(client, monkeypatch):
+    from backend.app.api.routers import datasets as ds_router
+    monkeypatch.setattr(ds_router._settings, "max_upload_mb", 0)
+    h = _auth(client)
+    r = client.post(
+        "/api/v1/datasets/upload?dataset_id=toobig1",
+        files=[_csv("big.csv", VALID_CSV)],
+        headers=h,
+    )
+    assert r.status_code == 413

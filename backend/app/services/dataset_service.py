@@ -9,25 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy import signal as scisignal
 
 from ml.datasets.schema import FAULT_NAMES, FaultClass
-from ml.preprocessing.clean import (
-    WindowConfig,
-    drop_rows_missing_critical,
-    lowpass_filter,
-    moving_median_denoise,
-    sliding_windows,
-    synchronize_timestamps,
-)
-from ml.signal_processing import (
-    electrical_features,
-    frequency_features,
-    statistical_features,
-    wavelet_features,
-)
-from ml.signal_processing.electrical import ELECTRICAL_FEATURE_NAMES, iv_curve_characteristics
-from ml.signal_processing.statistical import STAT_FEATURE_NAMES
 
 CANONICAL_ALIASES: Dict[str, List[str]] = {
     "timestamp": ["timestamp", "time", "datetime", "date", "ts"],
@@ -363,6 +346,17 @@ def compute_signal_analysis(
     limit: int = 512,
 ) -> Dict[str, Any]:
     """Compute real time-domain, filtered, FFT/PSD spectrum, wavelet, and electrical analysis."""
+    from scipy import signal as scisignal
+    from ml.preprocessing.clean import lowpass_filter, moving_median_denoise
+    from ml.signal_processing import (
+        electrical_features,
+        frequency_features,
+        statistical_features,
+        wavelet_features,
+    )
+    from ml.signal_processing.electrical import ELECTRICAL_FEATURE_NAMES, iv_curve_characteristics
+    from ml.signal_processing.statistical import STAT_FEATURE_NAMES
+
     if column not in df.columns:
         raise ValueError(f"Column '{column}' not found in data.")
 
@@ -492,6 +486,15 @@ def run_preprocessing_pipeline(
     step_samples: int = 30,
     max_preview_rows: int = 250,
 ) -> Dict[str, Any]:
+    from ml.preprocessing.clean import (
+        WindowConfig,
+        drop_rows_missing_critical,
+        lowpass_filter,
+        moving_median_denoise,
+        sliding_windows,
+        synchronize_timestamps,
+    )
+
     raw_rows = int(len(df))
     missing_before = {
         c: int(df[c].isna().sum())

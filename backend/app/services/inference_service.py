@@ -6,9 +6,8 @@ import os
 import sys
 import tempfile
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-import pandas as pd
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
@@ -24,12 +23,8 @@ _root = str(_settings.project_root)
 if _root not in sys.path:
     sys.path.insert(0, _root)
 
-from ml.feature_extraction.pipeline import FeatureConfig  # noqa: E402
-from ml.inference import Predictor  # noqa: E402
-from ml.model_registry import ModelRegistry  # noqa: E402
-
-_registry: Optional[ModelRegistry] = None
-_predictor_cache: Dict[str, Predictor] = {}
+_registry: Optional[Any] = None
+_predictor_cache: Dict[str, Any] = {}
 
 
 def _writable_artifact_dir() -> str:
@@ -49,9 +44,11 @@ def _writable_artifact_dir() -> str:
         return fallback
 
 
-def _get_registry(refresh: bool = False) -> ModelRegistry:
+def _get_registry(refresh: bool = False):
     global _registry
     if _registry is None or refresh:
+        from ml.model_registry import ModelRegistry
+
         _registry = ModelRegistry(_writable_artifact_dir())
     return _registry
 
@@ -62,7 +59,9 @@ def clear_predictor_cache() -> None:
     _predictor_cache.clear()
 
 
-def _feature_cfg(window_samples=60, step_samples=30, sampling_period_s=60.0) -> FeatureConfig:
+def _feature_cfg(window_samples=60, step_samples=30, sampling_period_s=60.0):
+    from ml.feature_extraction.pipeline import FeatureConfig
+
     cfg = FeatureConfig(sampling_period_s=sampling_period_s)
     cfg.window.window_samples = window_samples
     cfg.window.step_samples = step_samples
@@ -75,7 +74,9 @@ def get_predictor(
     window_samples: int = 60,
     step_samples: int = 30,
     sampling_period_s: float = 60.0,
-) -> Predictor:
+):
+    from ml.inference import Predictor
+
     reg = _get_registry(refresh=True)
     if model_name:
         rec = reg.get(model_name, version)
@@ -96,11 +97,13 @@ def get_predictor(
     return _predictor_cache[key]
 
 
-def best_predictor(window_samples=60, step_samples=30, sampling_period_s=60.0) -> Predictor:
+def best_predictor(window_samples=60, step_samples=30, sampling_period_s=60.0):
     return get_predictor(None, None, window_samples, step_samples, sampling_period_s)
 
 
 def run_prediction(req: PredictionRequest, db: Session) -> PredictionOut:
+    import pandas as pd
+
     try:
         predictor = get_predictor(req.model_name, req.model_version)
     except KeyError as e:
@@ -121,6 +124,7 @@ def run_prediction(req: PredictionRequest, db: Session) -> PredictionOut:
     res = predictor.predict_window(df, source=req.window[0].source if req.window else "live")
 
     from backend.app.models.db import MeasurementSource, Prediction
+
     pred_db = Prediction(
         timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
         model_name=predictor.model.name,

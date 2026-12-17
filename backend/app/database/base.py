@@ -1,9 +1,9 @@
 """SQLAlchemy engine, session and declarative base.
 
 Production uses PostgreSQL (set DATABASE_URL). When no real Postgres is
-configured (e.g. a fresh Vercel deployment before external DB wiring, or local
-dev), the engine falls back to a local SQLite file in a writable temp directory
-so the API remains functional.
+configured (e.g. a fresh deployment before external DB wiring, or local dev),
+the engine falls back to a local SQLite file in a writable temp directory so
+the API remains operational.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ def _build_engine():
     url = _settings.database_url
     if os.environ.get("APP_ENV") == "test" or os.environ.get("USE_SQLITE") == "1":
         from sqlalchemy.pool import StaticPool
+
         _DB_BACKEND = "sqlite_memory"
         return create_engine(
             "sqlite://",
@@ -61,11 +62,17 @@ def _build_engine():
     if _is_postgres_configured(url):
         norm = _normalize_postgres_url(url)
         try:
-            eng = create_engine(norm, pool_pre_ping=True)
+            eng = create_engine(
+                norm,
+                pool_pre_ping=True,
+                pool_recycle=300,
+                pool_size=5,
+                max_overflow=10,
+            )
             _DB_BACKEND = "postgresql"
             return eng
         except Exception as e:
-            logger.warning("Postgres engine creation failed (%s); using SQLite fallback.", e)
+            logger.exception("Postgres engine creation failed (%s); using SQLite fallback.", e)
     _DB_BACKEND = "sqlite_tmp"
     return _sqlite_fallback_engine()
 
@@ -96,14 +103,15 @@ def init_db() -> None:
         from backend.app.models import db as models  # noqa: F401
         Base.metadata.create_all(bind=engine)
     except Exception as e:
-        logger.warning("init_db failed: %s", e)
+        logger.exception("init_db failed: %s", e)
 
 
 def seed_demo_user() -> None:
     """Idempotently create the documented demo user (engineer1 / Password123)."""
     try:
-        from backend.app.models.db import User
         from backend.app.core.security import hash_password
+        from backend.app.models.db import User
+
         db = SessionLocal()
         try:
             if not db.query(User).filter(User.username == "engineer1").first():
@@ -117,4 +125,4 @@ def seed_demo_user() -> None:
         finally:
             db.close()
     except Exception as e:
-        logger.warning("seed_demo_user failed: %s", e)
+        logger.exception("seed_demo_user failed: %s", e)

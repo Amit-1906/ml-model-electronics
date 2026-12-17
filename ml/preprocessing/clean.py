@@ -50,12 +50,15 @@ def remove_outliers_iqr(df: pd.DataFrame, cols: Tuple[str, ...] = ("voltage", "c
 
 
 def lowpass_filter(series: np.ndarray, fs: float, cutoff_hz: float = 1.0, order: int = 4) -> np.ndarray:
-    """Butterworth low-pass; no-op if fs is too low for the requested cutoff."""
+    """Butterworth low-pass; no-op if fs is too low or signal too short for filtfilt."""
     nyq = 0.5 * fs
     wn = cutoff_hz / nyq
     if not (0 < wn < 1):
         return series
     b, a = scisignal.butter(order, wn, btype="low")
+    padlen = 3 * max(len(a), len(b))
+    if len(series) <= padlen:
+        return series
     return scisignal.filtfilt(b, a, series)
 
 

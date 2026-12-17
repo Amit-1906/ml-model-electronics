@@ -136,3 +136,44 @@ def test_upload_persists_across_requests(client):
     client.get("/api/v1/system/health")
     r = client.get("/api/v1/datasets")
     assert any(d["dataset_id"] == "persist" for d in r.json())
+
+
+def test_upload_9col_pv_csv_and_preview_and_preprocess(client):
+    h = _auth(client)
+    csv_9col = (
+        b"timestamp,experiment_id,voltage_v,current_a,power_w,irradiance_w_m2,module_temperature_c,ambient_temperature_c,fault_label\n"
+        + b"".join(
+            f"2025-01-01T10:{i:02d}:00Z,exp-01,{31.0 + i * 0.05:.2f},{4.5 - i * 0.01:.2f},{140.0 + i * 0.1:.2f},{800 + i},{35.0 + i * 0.05:.2f},24.0,normal\n".encode()
+            for i in range(15)
+        )
+    )
+    r = client.post(
+        "/api/v1/datasets/upload?dataset_id=pv9col",
+        files=[_csv("pv_9col.csv", csv_9col)],
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["n_records"] == 15
+    qr = body["quality_report"]
+    assert qr["n_columns"] == 9
+    assert qr["schema_match"] is True
+    assert qr["column_mapping"]["voltage"] == "voltage_v"
+    assert qr["column_mapping"]["current"] == "current_a"
+    assert qr["column_mapping"]["power"] == "power_w"
+    assert qr["column_mapping"]["irradiance"] == "irradiance_w_m2"
+    assert qr["column_mapping"]["temperature"] == "module_temperature_c"
+    assert qr["column_mapping"]["experiment_id"] == "experiment_id"
+
+    prev = client.get("/api/v1/datasets/pv9col/preview?limit=10")
+    assert prev.status_code == 200, prev.text
+    assert len(prev.json()["columns"]) == 9
+    assert len(prev.json()["rows"]) == 10
+
+    pp = client.post("/api/v1/datasets/pv9col/preprocess", json={"filter_method": "median", "window_samples": 10, "step_samples": 5})
+    assert pp.status_code == 200, pp.text
+    assert pp.json()["rows_after"] == 15
+
+    sa = client.post("/api/v1/datasets/pv9col/signal-analysis", json={"column": "voltage", "filter_method": "lowpass"})
+    assert sa.status_code == 200, sa.text
+    assert len(sa.json()["spectrum"]) > 1

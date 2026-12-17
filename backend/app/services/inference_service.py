@@ -102,7 +102,13 @@ def best_predictor(window_samples=60, step_samples=30, sampling_period_s=60.0):
 
 
 def run_prediction(req: PredictionRequest, db: Session) -> PredictionOut:
-    import pandas as pd
+    try:
+        import pandas as pd
+        import scipy  # noqa: F401
+    except ImportError as e:
+        raise RuntimeError(
+            "ML inference dependencies (pandas/scipy/scikit-learn) are not installed in this runtime."
+        ) from e
 
     try:
         predictor = get_predictor(req.model_name, req.model_version)

@@ -4,7 +4,7 @@
 # database migrations and tests:
 #     pip install -r requirements-dev.txt
 # ---------------------------------------------------------------------------
--r requirements.txt
+-r requirements-ml.txt
 
 # Deep learning models (1D-CNN, LSTM, CNN-LSTM, Autoencoder).
 # Trainers fall back to a sklearn NearestCentroid/PCA path if absent.

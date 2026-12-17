@@ -1,9 +1,7 @@
 # ---------------------------------------------------------------------------
-# Backend runtime + ML inference dependencies (Vercel-deployable).
-# Kept slim on purpose: NO torch / tensorflow / shap / matplotlib / alembic,
-# which are too large for the Vercel Python function size limit and are only
-# needed for training (see requirements-dev.txt). The inference path
-# (feature extraction + model loading + prediction) is fully covered below.
+# Slim Vercel-deployable backend runtime dependencies (<80 MB unpacked).
+# Full ML training/inference stack lives in requirements-ml.txt (used by
+# Docker, Render, and local development).
 # ---------------------------------------------------------------------------
 
 # Web framework / API
@@ -19,11 +17,6 @@ python-multipart==0.0.17
 paho-mqtt==2.1.0
 websockets==14.1
 
-# ML inference runtime
+# Lightweight numerical runtime for CSV profiling & FFT signal analysis
 numpy==1.26.4
-pandas==2.2.3
-scipy==1.14.1
-PyWavelets==1.7.0
-scikit-learn==1.5.2
-xgboost-cpu==3.0.5
 joblib==1.4.2

@@ -1,0 +1,8 @@
+# Full ML inference & training dependencies (Docker, Render, local dev)
+-r requirements.txt
+
+pandas==2.2.3
+scipy==1.14.1
+PyWavelets==1.7.0
+scikit-learn==1.5.2
+xgboost-cpu==3.0.5

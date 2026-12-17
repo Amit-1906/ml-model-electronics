@@ -6,11 +6,12 @@ import json
 import os
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import joblib
 
-from ml.training.trainers import TrainedModel
+if TYPE_CHECKING:
+    from ml.training.trainers import TrainedModel
 
 
 @dataclass
@@ -121,7 +122,9 @@ class ModelRegistry:
         matches.sort(key=lambda r: r.version, reverse=True)
         return matches[0]
 
-    def load_model(self, model_name: str, version: Optional[str] = None) -> TrainedModel:
+    def load_model(self, model_name: str, version: Optional[str] = None) -> "TrainedModel":
+        from ml.training.trainers import TrainedModel
+
         rec = self.get(model_name, version)
         if rec.status != "validated":
             raise ValueError(f"Model {model_name}@{rec.version} is not validated (status={rec.status}).")

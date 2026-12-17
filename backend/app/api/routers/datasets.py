@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import tempfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-import numpy as np
-import pandas as pd
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from backend.app.api.deps import get_current_user
@@ -26,18 +25,32 @@ from backend.app.schemas.models import (
 )
 from backend.app.services.dataset_service import (
     compute_signal_analysis,
+    compute_signal_analysis_records,
+    json_safe,
     load_raw_csv,
-    parse_csv_bytes,
-    profile_dataframe,
+    load_raw_csv_records,
+    parse_csv_bytes_records,
+    profile_csv_records,
     run_preprocessing_pipeline,
+    run_preprocessing_records,
     to_unified_df,
 )
 from backend.app.services.inference_service import get_predictor
 
+logger = logging.getLogger("pv-platform.datasets")
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 _settings = get_settings()
 
 _ALLOWED = {".csv", ".mat", ".parquet"}
+
+
+def _has_pandas_scipy() -> bool:
+    try:
+        import pandas  # noqa: F401
+        import scipy  # noqa: F401
+        return True
+    except ImportError:
+        return False
 
 
 def _writable_dir() -> str:
@@ -63,7 +76,7 @@ def _get_dataset_or_404(db: Session, dataset_id: str) -> Dataset:
     return ds
 
 
-def _load_dataset_raw_df(ds: Dataset) -> pd.DataFrame:
+def _load_records_or_404(ds: Dataset):
     if not ds.file_path or not os.path.exists(ds.file_path):
         raise HTTPException(
             status_code=404,
@@ -72,7 +85,7 @@ def _load_dataset_raw_df(ds: Dataset) -> pd.DataFrame:
     if not ds.file_path.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Row preview and interactive analysis are supported for CSV datasets.")
     try:
-        return load_raw_csv(ds.file_path)
+        return load_raw_csv_records(ds.file_path)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to read dataset CSV: {e}")
 
@@ -119,10 +132,10 @@ async def upload(
 
     if ext == ".csv":
         try:
-            df, enc, delim = parse_csv_bytes(raw)
+            cols, records, enc, delim = parse_csv_bytes_records(raw)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        profile = profile_dataframe(df, len(raw), file_hash, encoding=enc, delimiter=delim)
+        profile = profile_csv_records(cols, records, len(raw), file_hash, encoding=enc, delimiter=delim)
         quality.update(profile)
         n_records = profile["n_rows"]
     else:
@@ -136,6 +149,7 @@ async def upload(
         with open(dest, "wb") as f:
             f.write(raw)
     except Exception as e:
+        logger.exception("Failed to write dataset file %s", dest)
         raise HTTPException(status_code=500, detail=f"Could not store uploaded file: {e}")
 
     ds = Dataset(
@@ -147,7 +161,7 @@ async def upload(
         measurement_source="dataset_replay",
         file_path=dest,
         n_records=n_records,
-        quality_report=quality,
+        quality_report=json_safe(quality),
     )
     db.add(ds)
     db.commit()
@@ -202,22 +216,41 @@ def preview_dataset(
     db: Session = Depends(get_db),
 ):
     ds = _get_dataset_or_404(db, dataset_id)
-    df = _load_dataset_raw_df(ds)
-    total = int(len(df))
-    slice_df = df.iloc[offset: offset + limit].copy()
-    # Replace NaN/inf with None for clean JSON serialization
-    slice_df = slice_df.replace([np.inf, -np.inf], np.nan)
-    records = slice_df.where(pd.notna(slice_df), None).to_dict(orient="records")
-    return {
-        "dataset_id": ds.dataset_id,
-        "name": ds.name,
-        "total_rows": total,
-        "offset": offset,
-        "limit": limit,
-        "columns": [str(c) for c in df.columns],
-        "rows": records,
-        "quality_report": ds.quality_report,
-    }
+    if ds.file_path and os.path.exists(ds.file_path) and ds.file_path.lower().endswith(".csv"):
+        cols, records = _load_records_or_404(ds)
+        total = len(records)
+        sliced = records[offset: offset + limit]
+        return {
+            "dataset_id": ds.dataset_id,
+            "name": ds.name,
+            "total_rows": total,
+            "offset": offset,
+            "limit": limit,
+            "columns": cols,
+            "rows": sliced,
+            "quality_report": ds.quality_report,
+        }
+
+    # Serverless cold-start fallback: serve cached preview rows from quality_report
+    qr = ds.quality_report or {}
+    cached_rows = qr.get("preview_rows")
+    if isinstance(cached_rows, list) and cached_rows:
+        cols = qr.get("original_columns") or list(cached_rows[0].keys())
+        return {
+            "dataset_id": ds.dataset_id,
+            "name": ds.name,
+            "total_rows": ds.n_records,
+            "offset": offset,
+            "limit": limit,
+            "columns": cols,
+            "rows": cached_rows[offset: offset + limit],
+            "quality_report": ds.quality_report,
+        }
+
+    raise HTTPException(
+        status_code=404,
+        detail="Dataset file is no longer present on ephemeral storage. Re-upload the CSV to inspect rows.",
+    )
 
 
 @router.get("/{dataset_id}/download")
@@ -240,10 +273,11 @@ def update_mapping(
     _user=Depends(get_current_user),
 ):
     ds = _get_dataset_or_404(db, dataset_id)
-    df = _load_dataset_raw_df(ds)
+    cols, records = _load_records_or_404(ds)
     qr = dict(ds.quality_report or {})
-    profile = profile_dataframe(
-        df,
+    profile = profile_csv_records(
+        cols,
+        records,
         int(qr.get("file_size_bytes", 0)),
         str(qr.get("file_hash_sha256", "")),
         encoding=str(qr.get("encoding", "utf-8")),
@@ -252,7 +286,7 @@ def update_mapping(
     )
     qr.update(profile)
     qr["processing_status"] = "mapped"
-    ds.quality_report = qr
+    ds.quality_report = json_safe(qr)
     db.commit()
     db.refresh(ds)
     return DatasetOut(
@@ -273,21 +307,38 @@ def preprocess_dataset_endpoint(
     db: Session = Depends(get_db),
 ):
     ds = _get_dataset_or_404(db, dataset_id)
-    raw_df = _load_dataset_raw_df(ds)
+    cols, records = _load_records_or_404(ds)
     mapping = (ds.quality_report or {}).get("column_mapping")
-    unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
-    result = run_preprocessing_pipeline(
-        unified,
-        drop_missing_critical=req.drop_missing_critical,
-        synchronize_period_s=req.synchronize_period_s,
-        detect_outliers_iqr_k=req.detect_outliers_iqr_k,
-        filter_method=req.filter_method,
-        cutoff_hz=req.cutoff_hz,
-        median_window=req.median_window,
-        window_samples=req.window_samples,
-        step_samples=req.step_samples,
-        max_preview_rows=req.max_preview_rows,
-    )
+
+    if _has_pandas_scipy():
+        raw_df = load_raw_csv(ds.file_path)
+        unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
+        result = run_preprocessing_pipeline(
+            unified,
+            drop_missing_critical=req.drop_missing_critical,
+            synchronize_period_s=req.synchronize_period_s,
+            detect_outliers_iqr_k=req.detect_outliers_iqr_k,
+            filter_method=req.filter_method,
+            cutoff_hz=req.cutoff_hz,
+            median_window=req.median_window,
+            window_samples=req.window_samples,
+            step_samples=req.step_samples,
+            max_preview_rows=req.max_preview_rows,
+        )
+    else:
+        result = run_preprocessing_records(
+            cols,
+            records,
+            mapping=mapping,
+            drop_missing_critical=req.drop_missing_critical,
+            synchronize_period_s=req.synchronize_period_s,
+            detect_outliers_iqr_k=req.detect_outliers_iqr_k,
+            filter_method=req.filter_method,
+            median_window=req.median_window,
+            window_samples=req.window_samples,
+            step_samples=req.step_samples,
+            max_preview_rows=req.max_preview_rows,
+        )
     return {"dataset_id": ds.dataset_id, **result}
 
 
@@ -298,23 +349,39 @@ def signal_analysis_endpoint(
     db: Session = Depends(get_db),
 ):
     ds = _get_dataset_or_404(db, dataset_id)
-    raw_df = _load_dataset_raw_df(ds)
+    cols, records = _load_records_or_404(ds)
     mapping = (ds.quality_report or {}).get("column_mapping")
-    unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
-    sp = req.sampling_period_s
-    if sp is None:
-        diffs = unified["timestamp"].sort_values().diff().dt.total_seconds().dropna()
-        sp = float(diffs.median()) if len(diffs) and diffs.median() > 0 else 60.0
+    sp = req.sampling_period_s or 60.0
+
     try:
-        analysis = compute_signal_analysis(
-            unified,
-            column=req.column,
-            filter_method=req.filter_method,
-            cutoff_hz=req.cutoff_hz,
-            median_window=req.median_window,
-            sampling_period_s=sp,
-            limit=req.limit,
-        )
+        if _has_pandas_scipy():
+            raw_df = load_raw_csv(ds.file_path)
+            unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
+            if req.sampling_period_s is None:
+                diffs = unified["timestamp"].sort_values().diff().dt.total_seconds().dropna()
+                if len(diffs) and diffs.median() > 0:
+                    sp = float(diffs.median())
+            analysis = compute_signal_analysis(
+                unified,
+                column=req.column,
+                filter_method=req.filter_method,
+                cutoff_hz=req.cutoff_hz,
+                median_window=req.median_window,
+                sampling_period_s=sp,
+                limit=req.limit,
+            )
+        else:
+            analysis = compute_signal_analysis_records(
+                cols,
+                records,
+                mapping=mapping,
+                column=req.column,
+                filter_method=req.filter_method,
+                cutoff_hz=req.cutoff_hz,
+                median_window=req.median_window,
+                sampling_period_s=sp,
+                limit=req.limit,
+            )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"dataset_id": ds.dataset_id, **analysis}
@@ -327,8 +394,13 @@ def analyze_dataset_endpoint(
     db: Session = Depends(get_db),
     _user=Depends(get_current_user),
 ):
+    if not _has_pandas_scipy():
+        raise HTTPException(
+            status_code=503,
+            detail="Full ML inference requires pandas/scipy/scikit-learn (deploy backend with requirements-ml.txt).",
+        )
     ds = _get_dataset_or_404(db, dataset_id)
-    raw_df = _load_dataset_raw_df(ds)
+    raw_df = load_raw_csv(ds.file_path)
     mapping = (ds.quality_report or {}).get("column_mapping")
     unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
     if len(unified) < 10:
@@ -342,7 +414,7 @@ def analyze_dataset_endpoint(
             step_samples=req.step_samples,
             sampling_period_s=req.sampling_period_s,
         )
-    except (RuntimeError, KeyError) as e:
+    except (RuntimeError, KeyError, ImportError) as e:
         raise HTTPException(status_code=503, detail=str(e))
 
     win_size = min(req.window_samples, len(unified))
@@ -367,7 +439,6 @@ def analyze_dataset_endpoint(
             **res.to_dict(),
         })
 
-    # Record summary prediction in DB
     from datetime import datetime, timezone
     from backend.app.models.db import MeasurementSource, Prediction
 
@@ -387,7 +458,7 @@ def analyze_dataset_endpoint(
     ))
     qr = dict(ds.quality_report or {})
     qr["processing_status"] = "analyzed"
-    ds.quality_report = qr
+    ds.quality_report = json_safe(qr)
     db.commit()
 
     return {

@@ -1,6 +1,2 @@
-# Vercel Python entrypoint — dotted module path to the FastAPI app instance.
-# This is the Vercel-documented mechanism for entrypoints that live inside a
-# Python package (see https://vercel.com/docs/functions/runtimes/python).
-# Installed dependencies come from requirements.txt (NOT from this file).
-[tool.vercel]
-entrypoint = "backend.app.main:app"
+[tool.pytest.ini_options]
+testpaths = ["tests"]

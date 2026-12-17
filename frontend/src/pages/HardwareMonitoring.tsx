@@ -13,6 +13,7 @@ import {
 import PageHeader from "../components/PageHeader";
 import { EmptyState } from "../components/ui/EmptyState";
 import { useToast } from "../components/ui/Toast";
+import { useAuth } from "../context/AuthContext";
 import { CHART_AXIS, CHART_COLORS, CHART_GRID, TOOLTIP_STYLE } from "../components/charts/ChartTooltip";
 import { endpoints, extractApiError } from "../services/api";
 import type { Device, Telemetry } from "../types";
@@ -24,7 +25,7 @@ export default function HardwareMonitoring() {
   const [regForm, setRegForm] = useState({ device_id: "esp32-001", site_id: "site-001", firmware_version: "0.1.0" });
   const [busy, setBusy] = useState(false);
   const toast = useToast();
-  const token = typeof window !== "undefined" ? localStorage.getItem("pv-token") : null;
+  const { isAuthenticated: token } = useAuth();
 
   const load = async (devId = selectedDevice) => {
     try {

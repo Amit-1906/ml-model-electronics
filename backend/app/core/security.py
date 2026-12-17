@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import bcrypt
-from jose import JWTError, jwt
+from jose import ExpiredSignatureError, JWTError, jwt
 
 from .config import get_settings
 
@@ -42,10 +42,21 @@ def create_access_token(subject: str, expires_minutes: Optional[int] = None) -> 
     return jwt.encode(payload, s.jwt_secret, algorithm=s.jwt_algorithm)
 
 
-def decode_token(token: str) -> Optional[str]:
+def decode_token_status(token: str) -> tuple[Optional[str], Optional[str]]:
+    """Decode a JWT and return (username, error_reason)."""
     s = get_settings()
     try:
         payload = jwt.decode(token, s.jwt_secret, algorithms=[s.jwt_algorithm])
-        return payload.get("sub")
+        sub = payload.get("sub")
+        if not sub:
+            return None, "Invalid token"
+        return str(sub), None
+    except ExpiredSignatureError:
+        return None, "Token expired"
     except JWTError:
-        return None
+        return None, "Invalid token"
+
+
+def decode_token(token: str) -> Optional[str]:
+    username, _ = decode_token_status(token)
+    return username

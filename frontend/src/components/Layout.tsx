@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { endpoints } from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import type { SystemHealth } from "../types";
 
 const NAV_GROUPS = [
@@ -64,16 +65,9 @@ export default function Layout({ children }: { children: ReactNode }) {
   const [healthErr, setHealthErr] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-
-  const token = typeof window !== "undefined" ? localStorage.getItem("pv-token") : null;
-  const userJson = typeof window !== "undefined" ? localStorage.getItem("pv-user") : null;
-  const username = (() => {
-    try {
-      return userJson ? (JSON.parse(userJson) as { username?: string }).username : null;
-    } catch {
-      return null;
-    }
-  })();
+  const { isAuthenticated, user, signOut } = useAuth();
+  const token = isAuthenticated;
+  const username = user?.username ?? null;
 
   useEffect(() => {
     setMobileOpen(false);
@@ -102,8 +96,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = () => {
-    localStorage.removeItem("pv-token");
-    localStorage.removeItem("pv-user");
+    signOut();
     navigate("/");
   };
 

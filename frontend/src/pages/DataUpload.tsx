@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import PageHeader from "../components/PageHeader";
 import { useToast } from "../components/ui/Toast";
+import { useAuth } from "../context/AuthContext";
 import { endpoints, extractApiError } from "../services/api";
 import type { DatasetInfo } from "../types";
 
@@ -43,8 +44,7 @@ export default function DataUpload() {
   const [history, setHistory] = useState<DatasetInfo[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toast = useToast();
-
-  const token = typeof window !== "undefined" ? localStorage.getItem("pv-token") : null;
+  const { token, isAuthenticated } = useAuth();
 
   const loadHistory = () => {
     endpoints.datasets().then((r) => setHistory(r.data)).catch(() => {});
@@ -99,6 +99,12 @@ export default function DataUpload() {
 
   const handleUpload = async () => {
     if (!file || busy) return;
+    if (!isAuthenticated || !token) {
+      const msg = "Authentication required. Sign in with your engineer credentials to upload datasets.";
+      setErr(msg);
+      toast.error("Sign in required", msg);
+      return;
+    }
     if (!datasetId.trim() || !/^[a-zA-Z0-9_-]+$/.test(datasetId.trim())) {
       setErr("Dataset ID must contain only letters, numbers, '-' or '_'.");
       return;
@@ -141,7 +147,7 @@ export default function DataUpload() {
               Engineer authentication is required to persist uploaded datasets to the backend.
             </span>
           </div>
-          <Link to="/login" className="btn !py-1.5 text-xs">
+          <Link to="/login?next=/upload" className="btn !py-1.5 text-xs">
             Sign in to Upload
           </Link>
         </div>

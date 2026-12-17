@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ShieldCheck, Sun } from "lucide-react";
-import { extractApiError, login, register } from "../services/api";
+import { extractApiError } from "../services/api";
+import { useAuth } from "../context/AuthContext";
 import { useToast } from "../components/ui/Toast";
 
 type Mode = "login" | "register";
@@ -16,6 +17,10 @@ export default function Login() {
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
   const nav = useNavigate();
+  const [searchParams] = useSearchParams();
+  const nextPath = searchParams.get("next");
+  const safeNext = nextPath && nextPath.startsWith("/") ? nextPath : "/";
+  const { signIn, signUp } = useAuth();
   const toast = useToast();
 
   const switchMode = (m: Mode) => {
@@ -36,12 +41,12 @@ export default function Login() {
     setBusy(true);
     try {
       if (mode === "register") {
-        await register(username.trim(), email.trim(), password);
+        await signUp(username.trim(), email.trim(), password);
         setInfo("Account created — signing in…");
       }
-      await login(username.trim(), password);
+      await signIn(username.trim(), password);
       toast.success("Signed in", `Welcome back, ${username.trim()}`);
-      nav("/");
+      nav(safeNext);
     } catch (error) {
       const msg = extractApiError(error, mode === "register" ? "Registration failed." : "Login failed.");
       setErr(msg);

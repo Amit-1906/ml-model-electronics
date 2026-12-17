@@ -120,3 +120,52 @@ def test_password_is_hashed_not_plaintext(client):
     assert _login(client, "hashcheck", "Password123").status_code == 200
     # a different password must fail
     assert _login(client, "hashcheck", "Password124").status_code == 401
+
+
+def test_auth_me_valid_invalid_expired_and_missing_tokens(client):
+    from backend.app.core.security import create_access_token
+
+    # Missing token -> 401 Not authenticated
+    r_missing = client.get("/api/v1/auth/me")
+    assert r_missing.status_code == 401
+    assert r_missing.json()["detail"] == "Not authenticated"
+
+    # Invalid token -> 401 Invalid token
+    r_invalid = client.get("/api/v1/auth/me", headers={"Authorization": "Bearer not.a.jwt"})
+    assert r_invalid.status_code == 401
+    assert r_invalid.json()["detail"] == "Invalid token"
+
+    # Expired token -> 401 Token expired
+    expired = create_access_token("engineer1", expires_minutes=-5)
+    r_exp = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {expired}"})
+    assert r_exp.status_code == 401
+    assert r_exp.json()["detail"] == "Token expired"
+
+    # Valid token -> 200 user profile
+    tok = _login(client, "engineer1", "Password123").json()["access_token"]
+    r_ok = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok}"})
+    assert r_ok.status_code == 200
+    assert r_ok.json()["username"] == "engineer1"
+
+
+def test_upload_rejects_expired_and_invalid_tokens(client):
+    import io
+    from backend.app.core.security import create_access_token
+
+    csv_file = ("file", ("x.csv", io.BytesIO(b"voltage,current\n30.0,2.0\n"), "text/csv"))
+
+    r_invalid = client.post(
+        "/api/v1/datasets/upload?dataset_id=invtok",
+        files=[csv_file],
+        headers={"Authorization": "Bearer invalid-token"},
+    )
+    assert r_invalid.status_code == 401
+
+    expired = create_access_token("engineer1", expires_minutes=-1)
+    r_exp = client.post(
+        "/api/v1/datasets/upload?dataset_id=exptok",
+        files=[("file", ("x.csv", io.BytesIO(b"voltage,current\n30.0,2.0\n"), "text/csv"))],
+        headers={"Authorization": f"Bearer {expired}"},
+    )
+    assert r_exp.status_code == 401
+    assert r_exp.json()["detail"] == "Token expired"

@@ -1,21 +1,56 @@
 import axios from "axios";
+import type { UserProfile } from "../types";
 
 const BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
 export const api = axios.create({ baseURL: BASE, timeout: 30000 });
 
+export function getStoredToken(): string | null {
+  if (typeof window === "undefined") return null;
+  const raw = localStorage.getItem("pv-token");
+  if (!raw || raw === "undefined" || raw === "null") return null;
+  return raw;
+}
+
+export function getStoredUser(): UserProfile | null {
+  if (typeof window === "undefined") return null;
+  const raw = localStorage.getItem("pv-user");
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as UserProfile;
+  } catch {
+    return null;
+  }
+}
+
+function notifyAuthChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("pv-auth-changed"));
+  }
+}
+
 api.interceptors.request.use((cfg) => {
-  const token = localStorage.getItem("pv-token");
-  if (token) cfg.headers.Authorization = `Bearer ${token}`;
+  const token = getStoredToken();
+  if (token) {
+    if (cfg.headers && typeof cfg.headers.set === "function") {
+      cfg.headers.set("Authorization", `Bearer ${token}`);
+    } else {
+      cfg.headers = cfg.headers || {};
+      (cfg.headers as Record<string, string>).Authorization = `Bearer ${token}`;
+    }
+  }
   return cfg;
 });
 
 api.interceptors.response.use(
   (r) => r,
   (err) => {
-    if (err?.response?.status === 401 && localStorage.getItem("pv-token")) {
+    const reqUrl = String(err?.config?.url || "");
+    const isAuthAttempt = reqUrl.includes("/auth/login") || reqUrl.includes("/auth/register");
+    if (err?.response?.status === 401 && !isAuthAttempt && getStoredToken()) {
       localStorage.removeItem("pv-token");
       localStorage.removeItem("pv-user");
+      notifyAuthChanged();
     }
     return Promise.reject(err);
   }
@@ -35,6 +70,7 @@ export function extractApiError(e: unknown, fallback = "Request failed."): strin
   }
   const status = resp?.status;
   if (status === 401) return "Authentication required. Sign in with your engineer credentials.";
+  if (status === 403) return "You do not have permission for this action.";
   if (status === 404) return "Requested resource was not found.";
   if (status === 409) return "Resource already exists.";
   if (status === 413) return "File exceeds maximum upload size limit.";
@@ -51,14 +87,30 @@ export async function login(username: string, password: string) {
   const r = await api.post("/auth/login", form, {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
   });
-  localStorage.setItem("pv-token", r.data.access_token);
-  try {
-    const me = await api.get("/auth/me");
-    localStorage.setItem("pv-user", JSON.stringify(me.data));
-  } catch {
-    // ignore
+  const token = r.data?.access_token;
+  if (!token) {
+    throw new Error("Server did not return an access token.");
   }
+  localStorage.setItem("pv-token", token);
+  try {
+    const me = await api.get("/auth/me", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    localStorage.setItem("pv-user", JSON.stringify(me.data));
+  } catch (e) {
+    localStorage.removeItem("pv-token");
+    localStorage.removeItem("pv-user");
+    notifyAuthChanged();
+    throw e;
+  }
+  notifyAuthChanged();
   return r.data;
+}
+
+export function logout() {
+  localStorage.removeItem("pv-token");
+  localStorage.removeItem("pv-user");
+  notifyAuthChanged();
 }
 
 export async function register(username: string, email: string, password: string) {
@@ -102,7 +154,12 @@ export const endpoints = {
   uploadDataset: (file: File, dataset_id: string, onProgress?: (pct: number) => void) => {
     const fd = new FormData();
     fd.append("file", file);
+    const token = getStoredToken();
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    // Do NOT set Content-Type manually so browser appends the multipart boundary
     return api.post(`/datasets/upload?dataset_id=${encodeURIComponent(dataset_id)}`, fd, {
+      headers,
       onUploadProgress: (ev) => {
         if (onProgress && ev.total) onProgress(Math.round((ev.loaded / ev.total) * 100));
       },

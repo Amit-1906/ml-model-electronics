@@ -1,2 +1,5 @@
+[tool.vercel]
+entrypoint = "backend.app.main:app"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -47,6 +47,9 @@ def _on_message(client, userdata, msg):
 
 def start_mqtt() -> Optional[object]:
     global _client
+    import os
+    if os.environ.get("VERCEL") == "1" or os.environ.get("APP_ENV") == "test":
+        return None
     with _lock:
         if _client is not None:
             return _client

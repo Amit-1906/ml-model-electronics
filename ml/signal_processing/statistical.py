@@ -39,8 +39,8 @@ def statistical_features(window: np.ndarray) -> np.ndarray:
             finite.min(),
             finite.max(),
             finite.max() - finite.min(),
-            skew(finite) if finite.size > 2 else 0.0,
-            kurtosis(finite) if finite.size > 3 else 0.0,
+            skew(finite) if finite.size > 2 and std > 1e-12 else 0.0,
+            kurtosis(finite) if finite.size > 3 and std > 1e-12 else 0.0,
             (peak / rms) if rms > 1e-12 else 0.0,
         ]
     return out.reshape(-1)

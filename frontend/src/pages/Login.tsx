@@ -1,29 +1,10 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { login, register } from "../services/api";
+import { Link, useNavigate } from "react-router-dom";
+import { ArrowLeft, ShieldCheck, Sun } from "lucide-react";
+import { extractApiError, login, register } from "../services/api";
+import { useToast } from "../components/ui/Toast";
 
 type Mode = "login" | "register";
-
-// Turn any backend/network error into a clear, mode-appropriate message.
-function extractErr(e: unknown, mode: Mode): string {
-  const resp = (e as { response?: { status?: number; data?: { detail?: unknown } } }).response;
-  const detail = resp?.data?.detail;
-  if (typeof detail === "string" && detail) return detail;
-  if (Array.isArray(detail) && detail.length) {
-    const msgs = detail.map((d: { msg?: string }) => d?.msg || "").filter(Boolean);
-    return msgs.join("; ") || "Invalid input.";
-  }
-  const status = resp?.status;
-  if (status === 401) return "Invalid username or password.";
-  if (status === 409) return "Username already exists.";
-  if (status === 422) return "Invalid input — username (3+ chars), valid email, password (8+ chars).";
-  if (status && status >= 500)
-    return mode === "register" ? "Registration failed: server error." : "Login failed: server error.";
-  if (!resp)
-    return mode === "register" ? "Registration failed: cannot reach server." : "Login failed: cannot reach server.";
-  return mode === "register" ? "Registration failed." : "Login failed.";
-}
-
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export default function Login() {
@@ -33,11 +14,13 @@ export default function Login() {
   const [password, setPassword] = useState("Password123");
   const [err, setErr] = useState("");
   const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
   const nav = useNavigate();
+  const toast = useToast();
 
   const switchMode = (m: Mode) => {
     setMode(m);
-    setErr("");        // clear stale errors when switching tabs
+    setErr("");
     setInfo("");
   };
 
@@ -46,68 +29,128 @@ export default function Login() {
     setErr("");
     setInfo("");
 
-    // Client-side validation (mirrors backend rules; gives clear messages).
     if (username.trim().length < 3) return setErr("Username must be at least 3 characters.");
     if (password.length < 8) return setErr("Password must be at least 8 characters.");
     if (mode === "register" && !EMAIL_RE.test(email)) return setErr("Please enter a valid email address.");
 
-    if (mode === "register") {
-      try {
-        await register(username, email, password);
-      } catch (e) {
-        return setErr(extractErr(e, "register"));
-      }
-      setInfo("Account created — signing in…");
-    }
-
-    // Never navigate unless the backend actually returns a token.
+    setBusy(true);
     try {
-      await login(username, password);
+      if (mode === "register") {
+        await register(username.trim(), email.trim(), password);
+        setInfo("Account created — signing in…");
+      }
+      await login(username.trim(), password);
+      toast.success("Signed in", `Welcome back, ${username.trim()}`);
       nav("/");
-    } catch (e) {
-      const reason = extractErr(e, "login");
-      return setErr(mode === "register" ? `Account created, but sign-in failed: ${reason}` : reason);
+    } catch (error) {
+      const msg = extractApiError(error, mode === "register" ? "Registration failed." : "Login failed.");
+      setErr(msg);
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <div className="grid min-h-screen place-items-center bg-navy-950 px-4">
-      <form onSubmit={submit} className="card w-full max-w-sm p-7 dark:bg-navy-900">
-        <div className="mb-5 flex items-center gap-2">
-          <span className="grid h-9 w-9 place-items-center rounded-lg bg-electric font-bold text-white">PV</span>
+    <div className="flex min-h-screen flex-col justify-between bg-ivory-100 px-4 py-8">
+      <div className="mx-auto w-full max-w-md">
+        <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-medium text-charcoal-500 hover:text-forest-700">
+          <ArrowLeft size={14} /> Back to Dashboard
+        </Link>
+      </div>
+
+      <form onSubmit={submit} className="card-pad mx-auto w-full max-w-md p-7 shadow-elevated">
+        <div className="mb-6 flex items-center gap-3">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-forest-700 text-white shadow-sm">
+            <Sun size={20} />
+          </span>
           <div>
-            <div className="text-sm font-bold text-white">PV Fault Platform</div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">ML Diagnostics</div>
+            <div className="text-base font-bold text-charcoal-900">HelioSignal PV</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-forest-600">
+              Engineer Authentication
+            </div>
           </div>
         </div>
-        <div className="mb-4 flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-navy-800">
+
+        <div className="mb-5 flex gap-1 rounded-lg border border-ivory-300 bg-ivory-100 p-1">
           {(["login", "register"] as const).map((m) => (
-            <button key={m} type="button" onClick={() => switchMode(m)}
-              className={`flex-1 rounded-md py-1.5 text-xs font-medium capitalize ${mode === m ? "bg-white text-electric shadow dark:bg-navy-700" : "text-slate-500"}`}>
-              {m}
+            <button
+              key={m}
+              type="button"
+              onClick={() => switchMode(m)}
+              className={`flex-1 rounded-md py-1.5 text-xs font-semibold capitalize transition ${
+                mode === m
+                  ? "bg-white text-forest-700 shadow-sm"
+                  : "text-charcoal-500 hover:text-charcoal-900"
+              }`}
+            >
+              {m === "login" ? "Sign In" : "Create Account"}
             </button>
           ))}
         </div>
-        <Field label="Username" value={username} onChange={setUsername} />
-        {mode === "register" && <Field label="Email" value={email} onChange={setEmail} type="email" />}
-        <Field label="Password" value={password} onChange={setPassword} type="password" />
-        {err && <div className="mb-3 text-xs text-red-400">{err}</div>}
-        {info && <div className="mb-3 text-xs text-signal">{info}</div>}
-        <button className="btn w-full justify-center">{mode === "login" ? "Sign in" : "Create account"}</button>
-        <p className="mt-3 text-center text-[11px] text-slate-500">Demo credentials: engineer1 / Password123</p>
-      </form>
-    </div>
-  );
-}
 
-function Field({ label, value, onChange, type = "text" }: {
-  label: string; value: string; onChange: (v: string) => void; type?: string;
-}) {
-  return (
-    <label className="mb-3 block">
-      <span className="mb-1 block text-xs font-medium text-slate-500 dark:text-slate-400">{label}</span>
-      <input type={type} value={value} onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-electric dark:border-navy-700 dark:bg-navy-800 dark:text-white" />
-    </label>
+        <div className="space-y-3.5">
+          <div>
+            <label className="label">Username</label>
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="input"
+              autoComplete="username"
+            />
+          </div>
+          {mode === "register" && (
+            <div>
+              <label className="label">Email Address</label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="input"
+                autoComplete="email"
+              />
+            </div>
+          )}
+          <div>
+            <label className="label">Password</label>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="input"
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+            />
+          </div>
+        </div>
+
+        {err && (
+          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {err}
+          </div>
+        )}
+        {info && (
+          <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+            {info}
+          </div>
+        )}
+
+        <button type="submit" disabled={busy} className="btn mt-5 w-full justify-center">
+          <ShieldCheck size={16} />
+          {busy ? "Authenticating…" : mode === "login" ? "Sign In" : "Create Engineer Account"}
+        </button>
+
+        <div className="mt-5 rounded-lg border border-ivory-300 bg-ivory-50 p-3 text-xs text-charcoal-500">
+          <div className="font-semibold text-charcoal-700">Demo Engineer Account</div>
+          <div className="mt-0.5 font-mono text-[11px]">
+            Username: <span className="text-charcoal-900">engineer1</span> · Password:{" "}
+            <span className="text-charcoal-900">Password123</span>
+          </div>
+        </div>
+      </form>
+
+      <div className="text-center text-xs text-charcoal-400">
+        Read endpoints are public; JWT is required for dataset uploads, training, and inference writes.
+      </div>
+    </div>
   );
 }

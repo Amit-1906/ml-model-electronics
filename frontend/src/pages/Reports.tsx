@@ -3,14 +3,19 @@ import PageHeader from "../components/PageHeader";
 export default function Reports() {
   return (
     <div>
-      <PageHeader title="Reports" subtitle="Technical report generation" />
-      <div className="card-pad">
-        <p className="text-sm text-slate-500 dark:text-slate-400">The platform records training runs, model performance, fault events and prediction history in PostgreSQL. A full technical report (problem statement, methodology, experimental results, discussion, limitations) is maintained in <code className="mx-1 rounded bg-slate-100 px-1 dark:bg-navy-800">research/reports/</code> and can be exported as PDF.</p>
-        <ul className="mt-4 space-y-2 text-sm">
-          <li>• <span className="font-medium">Research report:</span> research/reports/TECHNICAL_REPORT.md</li>
-          <li>• <span className="font-medium">Dataset documentation:</span> research/dataset_documentation/</li>
-          <li>• <span className="font-medium">Experiment logs:</span> research/experiments/</li>
-          <li>• <span className="font-medium">Model comparison JSON:</span> ml/model_registry/artifacts/registry_index.json</li>
+      <PageHeader
+        title="Technical Reports"
+        subtitle="Research documentation, dataset specifications, and experiment provenance"
+      />
+      <div className="card-pad space-y-3 text-sm text-charcoal-600">
+        <p>
+          All training runs, model performance metrics, fault events, and uploaded dataset profiles are persisted by the FastAPI backend. Repository technical documentation is maintained in:
+        </p>
+        <ul className="list-disc space-y-1.5 pl-5 font-mono text-xs text-charcoal-700">
+          <li>research/reports/TECHNICAL_REPORT.md</li>
+          <li>research/dataset_documentation/DATASETS.md</li>
+          <li>research/experiments/EXPERIMENTAL_DESIGN.md</li>
+          <li>ml/model_registry/artifacts/registry_index.json</li>
         </ul>
       </div>
     </div>

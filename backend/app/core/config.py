@@ -5,11 +5,17 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import ConfigDict
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        protected_namespaces=(),
+    )
 
     app_name: str = "pv-fault-platform"
     app_env: str = "development"
@@ -35,6 +41,7 @@ class Settings(BaseSettings):
     data_processed_dir: str = "./data/processed"
     model_artifact_dir: str = "./ml/model_registry/artifacts"
     default_model_version: str = "v1"
+    max_upload_mb: int = 25
 
     project_root: Path = Path(__file__).resolve().parents[3]
 

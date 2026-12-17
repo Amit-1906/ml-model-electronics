@@ -46,12 +46,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Photovoltaic Fault Detection Platform",
     description="ML-based solar PV fault detection and classification using electrical signal analysis.",
-    version="0.1.0", lifespan=lifespan,
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_credentials=True,
-    allow_methods=["*"], allow_headers=["*"],
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 prefix = "/api/v1"

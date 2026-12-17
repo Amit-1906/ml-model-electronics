@@ -1,38 +1,52 @@
-import csv as _csv
+"""Dataset upload, validation, profiling, preview, mapping, preprocessing, signal analysis, ML inference, download & deletion."""
+
+from __future__ import annotations
+
 import hashlib
-import io
 import os
 import tempfile
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+import numpy as np
+import pandas as pd
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from backend.app.api.deps import get_current_user
 from backend.app.core.config import get_settings
 from backend.app.database.base import get_db
 from backend.app.models.db import Dataset
-from backend.app.schemas.models import DatasetOut
+from backend.app.schemas.models import (
+    ColumnMappingUpdate,
+    DatasetAnalyzeRequest,
+    DatasetOut,
+    PreprocessRequest,
+    SignalAnalysisRequest,
+)
+from backend.app.services.dataset_service import (
+    compute_signal_analysis,
+    load_raw_csv,
+    parse_csv_bytes,
+    profile_dataframe,
+    run_preprocessing_pipeline,
+    to_unified_df,
+)
+from backend.app.services.inference_service import get_predictor
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 _settings = get_settings()
 
-_ALLOWED = {".csv", ".mat", ".parquet", ".xlsx"}
-# Columns that indicate the CSV matches the unified PV schema (or a mappable subset).
-_PV_COLUMNS = {"voltage", "current", "power", "temperature", "irradiance"}
+_ALLOWED = {".csv", ".mat", ".parquet"}
 
 
 def _writable_dir() -> str:
-    """Pick a writable directory for uploaded files.
-
-    On serverless platforms (Vercel/Lambda) the deployment CWD is read-only, so
-    writing to ./data/raw raises PermissionError. Fall back to /tmp (writable).
-    """
+    """Pick a writable directory for uploaded files (serverless-safe fallback)."""
     primary = _settings.data_raw_dir
     try:
         os.makedirs(primary, exist_ok=True)
         probe = os.path.join(primary, ".wtest")
-        with open(probe, "w") as f:
+        with open(probe, "w", encoding="utf-8") as f:
             f.write("x")
         os.remove(probe)
         return primary
@@ -42,80 +56,78 @@ def _writable_dir() -> str:
         return fallback
 
 
-def _validate_csv(raw: bytes) -> Dict[str, Any]:
-    """Validate CSV encoding, headers and rows; detect PV-schema compatibility.
+def _get_dataset_or_404(db: Session, dataset_id: str) -> Dataset:
+    ds = db.query(Dataset).filter(Dataset.dataset_id == dataset_id).first()
+    if not ds:
+        raise HTTPException(status_code=404, detail=f"Dataset '{dataset_id}' not found.")
+    return ds
 
-    Returns a dict with ok/error and, on success, header, n_rows, schema_match
-    and missing_pv_columns. schema_match is True when at least one PV column is
-    present (the loader can map aliases). Does NOT fabricate research labels.
-    """
+
+def _load_dataset_raw_df(ds: Dataset) -> pd.DataFrame:
+    if not ds.file_path or not os.path.exists(ds.file_path):
+        raise HTTPException(
+            status_code=404,
+            detail="Dataset file is no longer present on ephemeral storage. Re-upload the CSV to inspect rows.",
+        )
+    if not ds.file_path.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Row preview and interactive analysis are supported for CSV datasets.")
     try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            text = raw.decode("latin-1")
-        except Exception:
-            return {"ok": False, "error": "CSV is not valid UTF-8 or Latin-1 text"}
-    try:
-        rows = list(_csv.reader(io.StringIO(text)))
+        return load_raw_csv(ds.file_path)
     except Exception as e:
-        return {"ok": False, "error": f"CSV parse error: {e}"}
-    if not rows or not rows[0]:
-        return {"ok": False, "error": "CSV is empty"}
-    header = [h.strip().lower() for h in rows[0]]
-    if len(rows) < 2:
-        return {"ok": False, "error": "CSV has a header but no data rows",
-                "header": header, "n_rows": 0}
-    n_rows = len(rows) - 1
-    schema_match = any(c in _PV_COLUMNS for c in header)
-    missing = sorted(_PV_COLUMNS - set(header))
-    return {"ok": True, "header": header, "n_rows": n_rows,
-            "schema_match": schema_match, "missing_pv_columns": missing}
+        raise HTTPException(status_code=400, detail=f"Failed to read dataset CSV: {e}")
 
 
 @router.post("/upload", response_model=DatasetOut)
-async def upload(file: UploadFile = File(...), dataset_id: str = "uploaded",
-                 db: Session = Depends(get_db), _user=Depends(get_current_user)):
-    """Upload a dataset file (CSV/MAT/parquet/xlsx).
-
-    - Validates the dataset ID and file extension.
-    - Reads the file, computes a SHA-256 hash.
-    - For CSVs: validates encoding/headers/rows and detects PV-schema match.
-    - Rejects duplicate dataset IDs (409), empty/invalid files (400).
-    - Stores the file in a writable directory (serverless-safe).
-    - Records provenance as a user upload (never fabricated as a curated
-      research dataset).
-    """
+async def upload(
+    file: UploadFile = File(...),
+    dataset_id: str = "uploaded",
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+):
     if not dataset_id or not all(c.isalnum() or c in "-_" for c in dataset_id):
-        raise HTTPException(status_code=400,
-                            detail="Invalid dataset ID. Use letters, numbers, '-' or '_'.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid dataset ID. Use letters, numbers, '-' or '_'.",
+        )
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in _ALLOWED:
-        raise HTTPException(status_code=400,
-                            detail=f"Unsupported file type '{ext or '(none)'}'. Allowed: {sorted(_ALLOWED)}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext or '(none)'}'. Allowed: {sorted(_ALLOWED)}",
+        )
 
+    max_bytes = _settings.max_upload_mb * 1024 * 1024
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
-    file_hash = hashlib.sha256(raw).hexdigest()
+    if len(raw) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds {_settings.max_upload_mb} MB upload limit.",
+        )
 
     if db.query(Dataset).filter(Dataset.dataset_id == dataset_id).first():
         raise HTTPException(status_code=409, detail=f"Dataset ID '{dataset_id}' already exists.")
 
-    quality: Dict[str, Any] = {"file_hash_sha256": file_hash, "file_size_bytes": len(raw)}
+    file_hash = hashlib.sha256(raw).hexdigest()
+    quality: Dict[str, Any] = {
+        "file_hash_sha256": file_hash,
+        "file_size_bytes": len(raw),
+        "uploaded_by": user.username,
+        "processing_status": "profiled",
+    }
+
     if ext == ".csv":
-        v = _validate_csv(raw)
-        if not v.get("ok"):
-            raise HTTPException(status_code=400, detail=v.get("error", "Invalid CSV."))
-        quality["header"] = v["header"]
-        quality["n_rows"] = v["n_rows"]
-        quality["schema_match"] = v["schema_match"]
-        quality["missing_pv_columns"] = v.get("missing_pv_columns", [])
-        quality["validation"] = "CSV parsed OK"
-        n_records = v["n_rows"]
+        try:
+            df, enc, delim = parse_csv_bytes(raw)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        profile = profile_dataframe(df, len(raw), file_hash, encoding=enc, delimiter=delim)
+        quality.update(profile)
+        n_records = profile["n_rows"]
     else:
         quality["validation"] = "Non-CSV file; row validation skipped."
+        quality["processing_status"] = "stored"
         n_records = 0
 
     dest_dir = _writable_dir()
@@ -140,14 +152,267 @@ async def upload(file: UploadFile = File(...), dataset_id: str = "uploaded",
     db.add(ds)
     db.commit()
     db.refresh(ds)
-    return DatasetOut(dataset_id=ds.dataset_id, name=ds.name, source_url=ds.source_url,
-                      measurement_source=ds.measurement_source, n_records=ds.n_records,
-                      quality_report=ds.quality_report)
+    return DatasetOut(
+        dataset_id=ds.dataset_id,
+        name=ds.name,
+        source_url=ds.source_url,
+        measurement_source=ds.measurement_source,
+        n_records=ds.n_records,
+        quality_report=ds.quality_report,
+        created_at=ds.created_at,
+    )
 
 
 @router.get("", response_model=List[DatasetOut])
 def list_datasets(db: Session = Depends(get_db)):
-    rows = db.query(Dataset).all()
-    return [DatasetOut(dataset_id=r.dataset_id, name=r.name, source_url=r.source_url,
-                       measurement_source=r.measurement_source, n_records=r.n_records,
-                       quality_report=r.quality_report) for r in rows]
+    rows = db.query(Dataset).order_by(Dataset.created_at.desc()).all()
+    return [
+        DatasetOut(
+            dataset_id=r.dataset_id,
+            name=r.name,
+            source_url=r.source_url,
+            measurement_source=r.measurement_source,
+            n_records=r.n_records,
+            quality_report=r.quality_report,
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
+
+
+@router.get("/{dataset_id}", response_model=DatasetOut)
+def get_dataset(dataset_id: str, db: Session = Depends(get_db)):
+    ds = _get_dataset_or_404(db, dataset_id)
+    return DatasetOut(
+        dataset_id=ds.dataset_id,
+        name=ds.name,
+        source_url=ds.source_url,
+        measurement_source=ds.measurement_source,
+        n_records=ds.n_records,
+        quality_report=ds.quality_report,
+        created_at=ds.created_at,
+    )
+
+
+@router.get("/{dataset_id}/preview")
+def preview_dataset(
+    dataset_id: str,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+):
+    ds = _get_dataset_or_404(db, dataset_id)
+    df = _load_dataset_raw_df(ds)
+    total = int(len(df))
+    slice_df = df.iloc[offset: offset + limit].copy()
+    # Replace NaN/inf with None for clean JSON serialization
+    slice_df = slice_df.replace([np.inf, -np.inf], np.nan)
+    records = slice_df.where(pd.notna(slice_df), None).to_dict(orient="records")
+    return {
+        "dataset_id": ds.dataset_id,
+        "name": ds.name,
+        "total_rows": total,
+        "offset": offset,
+        "limit": limit,
+        "columns": [str(c) for c in df.columns],
+        "rows": records,
+        "quality_report": ds.quality_report,
+    }
+
+
+@router.get("/{dataset_id}/download")
+def download_dataset(dataset_id: str, db: Session = Depends(get_db)):
+    ds = _get_dataset_or_404(db, dataset_id)
+    if not ds.file_path or not os.path.exists(ds.file_path):
+        raise HTTPException(status_code=404, detail="Dataset file not found on server storage.")
+    return FileResponse(
+        path=ds.file_path,
+        filename=ds.name or f"{ds.dataset_id}.csv",
+        media_type="text/csv" if ds.file_path.lower().endswith(".csv") else "application/octet-stream",
+    )
+
+
+@router.post("/{dataset_id}/mapping", response_model=DatasetOut)
+def update_mapping(
+    dataset_id: str,
+    payload: ColumnMappingUpdate,
+    db: Session = Depends(get_db),
+    _user=Depends(get_current_user),
+):
+    ds = _get_dataset_or_404(db, dataset_id)
+    df = _load_dataset_raw_df(ds)
+    qr = dict(ds.quality_report or {})
+    profile = profile_dataframe(
+        df,
+        int(qr.get("file_size_bytes", 0)),
+        str(qr.get("file_hash_sha256", "")),
+        encoding=str(qr.get("encoding", "utf-8")),
+        delimiter=str(qr.get("delimiter", ",")),
+        mapping=payload.mapping,
+    )
+    qr.update(profile)
+    qr["processing_status"] = "mapped"
+    ds.quality_report = qr
+    db.commit()
+    db.refresh(ds)
+    return DatasetOut(
+        dataset_id=ds.dataset_id,
+        name=ds.name,
+        source_url=ds.source_url,
+        measurement_source=ds.measurement_source,
+        n_records=ds.n_records,
+        quality_report=ds.quality_report,
+        created_at=ds.created_at,
+    )
+
+
+@router.post("/{dataset_id}/preprocess")
+def preprocess_dataset_endpoint(
+    dataset_id: str,
+    req: PreprocessRequest,
+    db: Session = Depends(get_db),
+):
+    ds = _get_dataset_or_404(db, dataset_id)
+    raw_df = _load_dataset_raw_df(ds)
+    mapping = (ds.quality_report or {}).get("column_mapping")
+    unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
+    result = run_preprocessing_pipeline(
+        unified,
+        drop_missing_critical=req.drop_missing_critical,
+        synchronize_period_s=req.synchronize_period_s,
+        detect_outliers_iqr_k=req.detect_outliers_iqr_k,
+        filter_method=req.filter_method,
+        cutoff_hz=req.cutoff_hz,
+        median_window=req.median_window,
+        window_samples=req.window_samples,
+        step_samples=req.step_samples,
+        max_preview_rows=req.max_preview_rows,
+    )
+    return {"dataset_id": ds.dataset_id, **result}
+
+
+@router.post("/{dataset_id}/signal-analysis")
+def signal_analysis_endpoint(
+    dataset_id: str,
+    req: SignalAnalysisRequest,
+    db: Session = Depends(get_db),
+):
+    ds = _get_dataset_or_404(db, dataset_id)
+    raw_df = _load_dataset_raw_df(ds)
+    mapping = (ds.quality_report or {}).get("column_mapping")
+    unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
+    sp = req.sampling_period_s
+    if sp is None:
+        diffs = unified["timestamp"].sort_values().diff().dt.total_seconds().dropna()
+        sp = float(diffs.median()) if len(diffs) and diffs.median() > 0 else 60.0
+    try:
+        analysis = compute_signal_analysis(
+            unified,
+            column=req.column,
+            filter_method=req.filter_method,
+            cutoff_hz=req.cutoff_hz,
+            median_window=req.median_window,
+            sampling_period_s=sp,
+            limit=req.limit,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"dataset_id": ds.dataset_id, **analysis}
+
+
+@router.post("/{dataset_id}/analyze")
+def analyze_dataset_endpoint(
+    dataset_id: str,
+    req: DatasetAnalyzeRequest,
+    db: Session = Depends(get_db),
+    _user=Depends(get_current_user),
+):
+    ds = _get_dataset_or_404(db, dataset_id)
+    raw_df = _load_dataset_raw_df(ds)
+    mapping = (ds.quality_report or {}).get("column_mapping")
+    unified = to_unified_df(raw_df, dataset_id=ds.dataset_id, mapping=mapping)
+    if len(unified) < 10:
+        raise HTTPException(status_code=400, detail="Dataset must have at least 10 rows for windowed inference.")
+
+    try:
+        predictor = get_predictor(
+            req.model_name,
+            req.model_version,
+            window_samples=req.window_samples,
+            step_samples=req.step_samples,
+            sampling_period_s=req.sampling_period_s,
+        )
+    except (RuntimeError, KeyError) as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+    win_size = min(req.window_samples, len(unified))
+    step = max(1, min(req.step_samples, win_size))
+    windows = []
+    for start in range(0, len(unified) - win_size + 1, step):
+        windows.append((start, unified.iloc[start: start + win_size]))
+        if len(windows) >= req.max_windows:
+            break
+    if not windows:
+        windows.append((0, unified))
+
+    window_results = []
+    fault_counts: Dict[str, int] = {}
+    for idx, (start_row, wdf) in enumerate(windows):
+        res = predictor.predict_window(wdf, source="dataset_replay")
+        fault_counts[res.predicted_name] = fault_counts.get(res.predicted_name, 0) + 1
+        window_results.append({
+            "window_index": idx,
+            "start_row": start_row,
+            "end_row": start_row + len(wdf) - 1,
+            **res.to_dict(),
+        })
+
+    # Record summary prediction in DB
+    from datetime import datetime, timezone
+    from backend.app.models.db import MeasurementSource, Prediction
+
+    last = window_results[-1]
+    db.add(Prediction(
+        timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
+        model_name=predictor.model.name,
+        model_version=predictor.version,
+        predicted_class=last["predicted_class"],
+        predicted_name=last["predicted_name"],
+        confidence=last["confidence"],
+        is_unknown=last["is_unknown"],
+        source=MeasurementSource.dataset_replay,
+        status="ok",
+        probabilities=last["probabilities"],
+        inference_latency_ms=last["inference_latency_ms"],
+    ))
+    qr = dict(ds.quality_report or {})
+    qr["processing_status"] = "analyzed"
+    ds.quality_report = qr
+    db.commit()
+
+    return {
+        "dataset_id": ds.dataset_id,
+        "model_name": predictor.model.name,
+        "model_version": predictor.version,
+        "n_windows_analyzed": len(window_results),
+        "fault_distribution": fault_counts,
+        "latest_window": last,
+        "windows": window_results,
+    }
+
+
+@router.delete("/{dataset_id}")
+def delete_dataset(
+    dataset_id: str,
+    db: Session = Depends(get_db),
+    _user=Depends(get_current_user),
+):
+    ds = _get_dataset_or_404(db, dataset_id)
+    if ds.file_path and os.path.exists(ds.file_path):
+        try:
+            os.remove(ds.file_path)
+        except Exception:
+            pass
+    db.delete(ds)
+    db.commit()
+    return {"ok": True, "deleted": dataset_id}

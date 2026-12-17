@@ -1,7 +1,23 @@
 import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import {
+  Activity,
+  Database,
+  Download,
+  ExternalLink,
+  Eye,
+  FileSearch,
+  RefreshCw,
+  Sliders,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
 import PageHeader from "../components/PageHeader";
-import { endpoints } from "../services/api";
-import type { DatasetInfo } from "../types";
+import { ConfirmDialog, Modal } from "../components/ui/Modal";
+import { EmptyState, Skeleton } from "../components/ui/EmptyState";
+import { useToast } from "../components/ui/Toast";
+import { endpoints, extractApiError } from "../services/api";
+import type { DatasetInfo, DatasetPreview } from "../types";
 
 const KNOWN_SOURCES = [
   { id: "gpvs-faults", name: "GPVS-Faults (Mendeley)", url: "https://data.mendeley.com/datasets/n76t439f65/1", license: "CC BY 4.0" },
@@ -11,132 +27,502 @@ const KNOWN_SOURCES = [
   { id: "synthetic-pv-dev", name: "Synthetic PV (development)", url: "(local generator)", license: "Project MIT" },
 ];
 
-// Turn any backend/network error into a clear message.
-function extractErr(e: unknown): string {
-  const resp = (e as { response?: { status?: number; data?: { detail?: unknown } } }).response;
-  const detail = resp?.data?.detail;
-  if (typeof detail === "string" && detail) return detail;
-  if (Array.isArray(detail) && detail.length)
-    return detail.map((d: { msg?: string }) => d?.msg || "").filter(Boolean).join("; ") || "Invalid input.";
-  const status = resp?.status;
-  if (status === 401) return "Sign in required to upload datasets.";
-  if (status === 409) return "Dataset ID already exists.";
-  if (status === 400) return "The file was rejected by the backend (invalid CSV or type).";
-  if (status === 413) return "File too large.";
-  if (status && status >= 500) return `Upload failed: server error (${status}).`;
-  if (!resp) return "Upload failed: cannot reach server.";
-  return "Upload failed.";
-}
+const CANONICAL_FIELDS = [
+  "timestamp",
+  "voltage",
+  "current",
+  "power",
+  "temperature",
+  "irradiance",
+  "fault_label",
+  "experiment_id",
+];
 
-type Msg = { kind: "ok" | "err"; text: string } | null;
+function formatBytes(bytes?: number): string {
+  if (!bytes) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export default function Datasets() {
   const [datasets, setDatasets] = useState<DatasetInfo[]>([]);
-  const [file, setFile] = useState<File | null>(null);
-  const [id, setId] = useState("uploaded");
-  const [msg, setMsg] = useState<Msg>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [preview, setPreview] = useState<DatasetPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [detailTarget, setDetailTarget] = useState<DatasetInfo | null>(null);
+  const [mapTarget, setMapTarget] = useState<DatasetInfo | null>(null);
+  const [mappingDraft, setMappingDraft] = useState<Record<string, string>>({});
+  const [deleteTarget, setDeleteTarget] = useState<DatasetInfo | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const navigate = useNavigate();
+  const toast = useToast();
 
-  const load = () => endpoints.datasets().then((r) => setDatasets(r.data)).catch(() => {});
-  useEffect(() => { load(); }, []);
-
-  const upload = async () => {
-    if (!file || busy) return;
-    setBusy(true);
-    setMsg(null);
-    setProgress(0);
+  const load = async () => {
+    setLoading(true);
+    setErr("");
     try {
-      const r = await endpoints.uploadDataset(file, id, (pct) => setProgress(pct));
-      const qr = r.data.quality_report as Record<string, unknown> | null;
-      const hash = (qr?.file_hash_sha256 as string | undefined)?.slice(0, 12) || "—";
-      const rows = r.data.n_records;
-      const match = qr?.schema_match ? "PV schema ✓" : qr?.schema_match === false ? "non-PV" : "";
-      setMsg({ kind: "ok", text: `Uploaded ${r.data.name} — ${rows} rows, sha256:${hash}… ${match}`.trim() });
-      setFile(null);
-      setProgress(null);
-      load(); // refresh Registered Datasets automatically
-    } catch (e: unknown) {
-      setMsg({ kind: "err", text: extractErr(e) });
-      setProgress(null);
+      const r = await endpoints.datasets();
+      setDatasets(r.data);
+    } catch (e) {
+      setErr(extractApiError(e, "Failed to load datasets."));
     } finally {
-      setBusy(false);
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const openPreview = async (ds: DatasetInfo) => {
+    setPreviewBusy(true);
+    try {
+      const r = await endpoints.previewDataset(ds.dataset_id, 50, 0);
+      setPreview(r.data);
+    } catch (e) {
+      toast.error("Preview unavailable", extractApiError(e));
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const openMapping = (ds: DatasetInfo) => {
+    const existing = ds.quality_report?.column_mapping || {};
+    const draft: Record<string, string> = {};
+    for (const f of CANONICAL_FIELDS) {
+      draft[f] = existing[f] || "";
+    }
+    setMappingDraft(draft);
+    setMapTarget(ds);
+  };
+
+  const saveMapping = async () => {
+    if (!mapTarget) return;
+    const clean: Record<string, string | null> = {};
+    for (const f of CANONICAL_FIELDS) {
+      clean[f] = mappingDraft[f] ? mappingDraft[f] : null;
+    }
+    try {
+      await endpoints.updateDatasetMapping(mapTarget.dataset_id, clean);
+      toast.success("Column mapping saved", `Re-profiled ${mapTarget.dataset_id}`);
+      setMapTarget(null);
+      load();
+    } catch (e) {
+      toast.error("Could not update mapping", extractApiError(e));
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await endpoints.deleteDataset(deleteTarget.dataset_id);
+      toast.success("Dataset deleted", deleteTarget.name);
+      setDeleteTarget(null);
+      load();
+    } catch (e) {
+      toast.error("Delete failed", extractApiError(e));
+    } finally {
+      setDeleting(false);
     }
   };
 
   return (
     <div>
-      <PageHeader title="Dataset Laboratory" subtitle="Authentic research datasets + upload + provenance" />
-      <div className="card-pad mb-4">
-        <h3 className="mb-3 text-sm font-semibold">Upload dataset file</h3>
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label className="mb-1 block text-xs text-slate-400">Dataset ID</label>
-            <input value={id} onChange={(e) => setId(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm dark:border-navy-700 dark:bg-navy-800 dark:text-white" />
-          </div>
-          <input type="file" accept=".csv,.mat,.parquet,.xlsx"
-            onChange={(e) => { setFile(e.target.files?.[0] || null); setMsg(null); }}
-            className="text-sm text-slate-500" />
-          <button className="btn" onClick={upload} disabled={!file || busy}>
-            {busy ? "Uploading…" : "Upload"}
+      <PageHeader
+        title="Datasets"
+        subtitle="Manage uploaded CSV datasets, inspect data quality profiles, preview rows, and launch analysis"
+        actions={
+          <>
+            <button onClick={load} className="btn-ghost" disabled={loading}>
+              <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Refresh
+            </button>
+            <Link to="/upload" className="btn">
+              <UploadCloud size={15} /> Upload CSV
+            </Link>
+          </>
+        }
+      />
+
+      {err && (
+        <div className="mb-5 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>{err}</span>
+          <button onClick={load} className="btn-ghost !py-1 text-xs">
+            Retry
           </button>
         </div>
-        {progress !== null && (
-          <div className="mt-3 h-2 w-full max-w-sm overflow-hidden rounded-full bg-slate-200 dark:bg-navy-800">
-            <div className="h-full bg-electric transition-all" style={{ width: `${progress}%` }} />
+      )}
+
+      {/* Registered Datasets Table */}
+      <div className="card-pad mb-6">
+        <div className="mb-4 flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-charcoal-900">Registered Datasets</h3>
+            <p className="text-xs text-charcoal-500">
+              {datasets.length} dataset{datasets.length === 1 ? "" : "s"} registered in database
+            </p>
           </div>
+        </div>
+
+        {loading ? (
+          <div className="space-y-2">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ) : datasets.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-ivory-300 text-[11px] uppercase tracking-wide text-charcoal-400">
+                <tr>
+                  <th className="py-2.5 pr-3">Dataset</th>
+                  <th className="pr-3">Uploaded</th>
+                  <th className="pr-3">Rows × Cols</th>
+                  <th className="pr-3">Size</th>
+                  <th className="pr-3">Quality</th>
+                  <th className="pr-3">Labels</th>
+                  <th className="pr-3">Status</th>
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {datasets.map((d) => {
+                  const qr = d.quality_report;
+                  const qStatus = qr?.quality_status || (qr?.schema_match ? "good" : "warn");
+                  const labels = qr?.available_labels ? Object.keys(qr.available_labels) : [];
+                  return (
+                    <tr key={d.dataset_id} className="border-b border-ivory-200 last:border-0 hover:bg-ivory-50/70">
+                      <td className="py-3 pr-3">
+                        <div className="font-semibold text-charcoal-900">{d.name}</div>
+                        <div className="font-mono text-[11px] text-charcoal-400">{d.dataset_id}</div>
+                      </td>
+                      <td className="pr-3 text-charcoal-500">
+                        {d.created_at ? new Date(d.created_at).toLocaleDateString() : "—"}
+                      </td>
+                      <td className="pr-3 font-mono tabular-nums text-charcoal-700">
+                        {d.n_records.toLocaleString()} × {qr?.n_columns ?? "—"}
+                      </td>
+                      <td className="pr-3 font-mono tabular-nums text-charcoal-500">
+                        {formatBytes(qr?.file_size_bytes)}
+                      </td>
+                      <td className="pr-3">
+                        <span
+                          className={
+                            qStatus === "good"
+                              ? "badge-good"
+                              : qStatus === "bad"
+                              ? "badge-crit"
+                              : "badge-warn"
+                          }
+                        >
+                          {qStatus}
+                        </span>
+                      </td>
+                      <td className="pr-3">
+                        {labels.length > 0 ? (
+                          <span className="badge-info">{labels.length} classes</span>
+                        ) : (
+                          <span className="text-charcoal-400">Unlabelled</span>
+                        )}
+                      </td>
+                      <td className="pr-3">
+                        <span className="badge-muted">{qr?.processing_status || "stored"}</span>
+                      </td>
+                      <td className="py-2 text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1">
+                          <button
+                            onClick={() => openPreview(d)}
+                            disabled={previewBusy}
+                            className="btn-ghost !px-2 !py-1 text-[11px]"
+                            title="Preview rows"
+                          >
+                            <Eye size={13} /> Preview
+                          </button>
+                          <button
+                            onClick={() => navigate(`/faults?dataset=${encodeURIComponent(d.dataset_id)}`)}
+                            className="btn-ghost !px-2 !py-1 text-[11px] text-forest-700"
+                            title="Analyze with ML model"
+                          >
+                            <Activity size={13} /> Analyze
+                          </button>
+                          <button
+                            onClick={() => openMapping(d)}
+                            className="btn-ghost !px-2 !py-1 text-[11px]"
+                            title="Configure column mapping"
+                          >
+                            <Sliders size={13} /> Map
+                          </button>
+                          <button
+                            onClick={() => setDetailTarget(d)}
+                            className="btn-ghost !px-2 !py-1 text-[11px]"
+                            title="View processing & quality details"
+                          >
+                            <FileSearch size={13} /> Details
+                          </button>
+                          <a
+                            href={endpoints.downloadDatasetUrl(d.dataset_id)}
+                            className="btn-ghost !px-2 !py-1 text-[11px]"
+                            title="Download CSV"
+                          >
+                            <Download size={13} />
+                          </a>
+                          <button
+                            onClick={() => setDeleteTarget(d)}
+                            className="btn-danger !px-2 !py-1 text-[11px]"
+                            title="Delete dataset"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            icon={Database}
+            title="No datasets uploaded yet"
+            description="Upload a CSV containing PV electrical measurements (voltage, current, power, irradiance, temperature) to profile data quality, preprocess signals, and run ML fault detection."
+            action={
+              <Link to="/upload" className="btn text-xs">
+                <UploadCloud size={14} /> Upload First CSV Dataset
+              </Link>
+            }
+          />
         )}
-        {msg && (
-          <div className={`mt-3 text-xs ${msg.kind === "ok" ? "text-signal" : "text-red-400"}`}>{msg.text}</div>
-        )}
-        <p className="mt-2 text-xs text-slate-400">Allowed: .csv, .mat, .parquet, .xlsx. CSVs are validated (encoding, headers, rows) and a SHA-256 hash + PV-schema check are recorded. Duplicate IDs are rejected.</p>
       </div>
 
-      <div className="card-pad mb-4">
-        <h3 className="mb-3 text-sm font-semibold">Known research sources</h3>
-        <table className="w-full text-left text-sm">
-          <thead className="text-xs uppercase text-slate-400">
-            <tr><th className="py-2">Dataset</th><th>License</th><th>URL</th></tr>
-          </thead>
-          <tbody>
-            {KNOWN_SOURCES.map((s) => (
-              <tr key={s.id} className="border-t border-slate-100 dark:border-navy-800">
-                <td className="py-2">{s.name}</td>
-                <td><span className="badge bg-teal/10 text-teal">{s.license}</span></td>
-                <td><a href={s.url} target="_blank" rel="noreferrer" className="text-xs text-electric hover:underline">{s.url}</a></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
+      {/* Authentic Research Dataset Sources */}
       <div className="card-pad">
-        <h3 className="mb-3 text-sm font-semibold">Registered datasets</h3>
-        {datasets.length ? (
-          <table className="w-full text-left text-sm">
-            <thead className="text-xs uppercase text-slate-400">
-              <tr><th className="py-2">ID</th><th>Name</th><th>Source</th><th>Rows</th><th>Schema</th><th>SHA-256</th></tr>
+        <h3 className="mb-1 text-sm font-semibold text-charcoal-900">
+          Supported Authentic Research Benchmarks
+        </h3>
+        <p className="mb-4 text-xs text-charcoal-500">
+          Download official PV fault benchmark files from their original repositories and upload or load them via CLI.
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-ivory-300 text-[11px] uppercase text-charcoal-400">
+              <tr>
+                <th className="py-2">Benchmark</th>
+                <th>Loader ID</th>
+                <th>License</th>
+                <th>Source</th>
+              </tr>
             </thead>
             <tbody>
-              {datasets.map((d) => {
-                const qr = d.quality_report as Record<string, unknown> | null;
-                const hash = (qr?.file_hash_sha256 as string | undefined)?.slice(0, 10) || "—";
-                const match = qr?.schema_match === true ? "PV ✓" : qr?.schema_match === false ? "non-PV" : "—";
-                return (
-                  <tr key={d.dataset_id} className="border-t border-slate-100 dark:border-navy-800">
-                    <td className="py-2">{d.dataset_id}</td>
-                    <td>{d.name}</td>
-                    <td>{d.measurement_source}</td>
-                <td>{d.n_records}</td>
-                <td><span className={`badge ${qr?.schema_match ? "bg-signal/10 text-signal" : "bg-slate-200 text-slate-500"}`}>{match}</span></td>
-                <td className="font-mono text-[11px] text-slate-400">{hash}…</td>
-              </tr>
-                );
-              })}
+              {KNOWN_SOURCES.map((s) => (
+                <tr key={s.id} className="border-b border-ivory-200 last:border-0">
+                  <td className="py-2.5 font-medium text-charcoal-900">{s.name}</td>
+                  <td className="font-mono text-forest-700">{s.id}</td>
+                  <td>
+                    <span className="badge-info">{s.license}</span>
+                  </td>
+                  <td>
+                    {s.url.startsWith("http") ? (
+                      <a
+                        href={s.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-slateb-600 hover:underline"
+                      >
+                        Open source <ExternalLink size={11} />
+                      </a>
+                    ) : (
+                      <span className="text-charcoal-400">{s.url}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
-        ) : <div className="text-sm text-slate-400">No datasets registered yet.</div>}
+        </div>
       </div>
+
+      {/* Preview Modal */}
+      <Modal
+        open={!!preview}
+        onClose={() => setPreview(null)}
+        title={preview ? `Dataset Preview: ${preview.name}` : ""}
+        subtitle={
+          preview
+            ? `Showing ${preview.rows.length} of ${preview.total_rows.toLocaleString()} rows · ${preview.columns.length} columns`
+            : ""
+        }
+        maxWidth="max-w-5xl"
+      >
+        {preview && (
+          <div className="overflow-x-auto rounded-lg border border-ivory-300">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-ivory-200 text-[11px] font-semibold text-charcoal-700">
+                <tr>
+                  {preview.columns.map((c) => (
+                    <th key={c} className="whitespace-nowrap px-3 py-2">
+                      {c}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {preview.rows.map((row, i) => (
+                  <tr key={i} className="border-t border-ivory-200">
+                    {preview.columns.map((c) => (
+                      <td key={c} className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-charcoal-700">
+                        {row[c] === null || row[c] === undefined ? "—" : String(row[c])}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Modal>
+
+      {/* Processing & Quality Profile Modal */}
+      <Modal
+        open={!!detailTarget}
+        onClose={() => setDetailTarget(null)}
+        title={detailTarget ? `Quality & Processing Profile: ${detailTarget.name}` : ""}
+        subtitle={detailTarget ? `ID: ${detailTarget.dataset_id}` : ""}
+      >
+        {detailTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-lg bg-ivory-100 p-3">
+                <div className="text-charcoal-400">Encoding / Delim</div>
+                <div className="mt-1 font-mono font-semibold">
+                  {detailTarget.quality_report?.encoding || "—"} / "{detailTarget.quality_report?.delimiter || ","}"
+                </div>
+              </div>
+              <div className="rounded-lg bg-ivory-100 p-3">
+                <div className="text-charcoal-400">Missing Values</div>
+                <div className="mt-1 font-mono font-semibold">
+                  {detailTarget.quality_report?.total_missing ?? 0}
+                </div>
+              </div>
+              <div className="rounded-lg bg-ivory-100 p-3">
+                <div className="text-charcoal-400">Duplicate Rows</div>
+                <div className="mt-1 font-mono font-semibold">
+                  {detailTarget.quality_report?.n_duplicates ?? 0}
+                </div>
+              </div>
+              <div className="rounded-lg bg-ivory-100 p-3">
+                <div className="text-charcoal-400">Invalid Timestamps</div>
+                <div className="mt-1 font-mono font-semibold">
+                  {detailTarget.quality_report?.invalid_timestamps ?? 0}
+                </div>
+              </div>
+            </div>
+
+            {detailTarget.quality_report?.outliers_iqr &&
+              Object.keys(detailTarget.quality_report.outliers_iqr).length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                  <strong>IQR Outliers Flagged (retained, not deleted):</strong>{" "}
+                  {Object.entries(detailTarget.quality_report.outliers_iqr)
+                    .map(([k, v]) => `${k}: ${v}`)
+                    .join(", ")}
+                </div>
+              )}
+
+            {detailTarget.quality_report?.column_profiles && (
+              <div>
+                <h4 className="mb-2 font-semibold text-charcoal-900">Column Profiles</h4>
+                <div className="overflow-x-auto rounded-lg border border-ivory-300">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-ivory-200 text-[11px] text-charcoal-600">
+                      <tr>
+                        <th className="px-3 py-2">Column</th>
+                        <th>Mapped To</th>
+                        <th>Type</th>
+                        <th>Missing</th>
+                        <th>Min / Max</th>
+                        <th>Mean ± Std</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detailTarget.quality_report.column_profiles.map((cp) => (
+                        <tr key={cp.name} className="border-t border-ivory-200">
+                          <td className="px-3 py-1.5 font-mono font-medium">{cp.name}</td>
+                          <td className="font-mono text-forest-700">{cp.mapped_to || "—"}</td>
+                          <td>{cp.inferred_type}</td>
+                          <td className="font-mono">{cp.missing}</td>
+                          <td className="font-mono">
+                            {cp.min !== null ? `${cp.min} / ${cp.max}` : "—"}
+                          </td>
+                          <td className="font-mono">
+                            {cp.mean !== null ? `${cp.mean} ± ${cp.std ?? 0}` : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-lg bg-ivory-100 p-3 font-mono text-[11px] text-charcoal-500">
+              SHA-256: {detailTarget.quality_report?.file_hash_sha256 || "—"}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Column Mapping Modal */}
+      <Modal
+        open={!!mapTarget}
+        onClose={() => setMapTarget(null)}
+        title={mapTarget ? `Configure Column Mapping: ${mapTarget.name}` : ""}
+        subtitle="Map arbitrary CSV headers to the unified PV diagnostic schema"
+        maxWidth="max-w-xl"
+      >
+        {mapTarget && (
+          <div className="space-y-3">
+            {CANONICAL_FIELDS.map((field) => (
+              <div key={field} className="grid grid-cols-3 items-center gap-3">
+                <label className="font-mono text-xs font-semibold text-charcoal-700">{field}</label>
+                <select
+                  value={mappingDraft[field] || ""}
+                  onChange={(e) => setMappingDraft((prev) => ({ ...prev, [field]: e.target.value }))}
+                  className="input col-span-2 text-xs"
+                >
+                  <option value="">(unmapped)</option>
+                  {(mapTarget.quality_report?.original_columns || []).map((col) => (
+                    <option key={col} value={col}>
+                      {col}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+            <div className="mt-5 flex justify-end gap-2">
+              <button onClick={() => setMapTarget(null)} className="btn-ghost">
+                Cancel
+              </button>
+              <button onClick={saveMapping} className="btn">
+                Save Mapping & Re-Profile
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Delete Confirmation */}
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="Delete Dataset?"
+        message={`This will permanently remove "${deleteTarget?.name}" (${deleteTarget?.dataset_id}) and its stored CSV file.`}
+        confirmLabel="Delete Dataset"
+        danger
+        busy={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 }

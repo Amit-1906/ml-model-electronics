@@ -37,6 +37,7 @@ class TrainedModel:
     train_median: Optional[np.ndarray] = None
     train_samples: int = 0
     training_seconds: float = 0.0
+    training_history: Optional[Dict[str, List[float]]] = None
     notes: str = ""
 
     def _prepare_tabular(self, X: np.ndarray) -> np.ndarray:
@@ -105,17 +106,41 @@ def _train_random_forest(split, Xtr_n, Xte_n, params):
     return est
 
 
+class _XGBLabelWrapper:
+    """Maps arbitrary non-contiguous integer fault classes to 0..K-1 for XGBoost."""
+
+    def __init__(self, est, classes: List[int]):
+        self.est = est
+        self.classes_ = np.asarray(classes, dtype=int)
+        self._to_orig = {i: int(c) for i, c in enumerate(classes)}
+
+    @property
+    def feature_importances_(self):
+        return self.est.feature_importances_
+
+    def predict(self, X):
+        preds = np.asarray(self.est.predict(X), dtype=int)
+        return np.array([self._to_orig.get(int(p), int(p)) for p in preds], dtype=int)
+
+    def predict_proba(self, X):
+        return np.asarray(self.est.predict_proba(X))
+
+
 def _train_xgboost(split, Xtr_n, Xte_n, params):
     from xgboost import XGBClassifier
     classes = sorted(np.unique(split.y_train).tolist())
-    w = _sample_weights(split.y_train)
+    to_idx = {int(c): i for i, c in enumerate(classes)}
+    y_idx = np.array([to_idx[int(c)] for c in split.y_train], dtype=int)
+    w = _sample_weights(y_idx)
     p = {"n_estimators": 300, "max_depth": 6, "learning_rate": 0.1, "subsample": 0.9,
-          "colsample_bytree": 0.9, "objective": "multi:softprob", "num_class": len(classes),
-          "random_state": 42, "eval_metric": "mlogloss", "tree_method": "hist"}
+         "colsample_bytree": 0.9, "objective": "multi:softprob", "num_class": len(classes),
+         "random_state": 42, "eval_metric": "mlogloss", "tree_method": "hist"}
     p.update(params)
     est = XGBClassifier(**p)
-    est.fit(Xtr_n, split.y_train, sample_weight=w)
-    return est
+    est.fit(Xtr_n, y_idx, sample_weight=w)
+    if classes == list(range(len(classes))):
+        return est
+    return _XGBLabelWrapper(est, classes)
 
 
 def _train_svm(split, Xtr_n, Xte_n, params):
@@ -139,6 +164,24 @@ def _train_gradient_boosting(split, Xtr_n, Xte_n, params):
 
 
 # Anomaly trainers -----------------------------------------------------------
+class _IsolationForestWrapper:
+    """Normalizes sklearn IsolationForest outputs to FaultClass 0 (NORMAL) vs 9 (UNKNOWN_ANOMALY)."""
+
+    def __init__(self, est):
+        self.est = est
+        self.classes_ = np.array([0, 9], dtype=int)
+
+    def predict(self, X):
+        raw = self.est.predict(X)  # 1 = inlier, -1 = outlier
+        return np.where(raw == 1, 0, 9)
+
+    def predict_proba(self, X):
+        # decision_function > 0 means inlier (normal), < 0 means anomaly
+        scores = self.est.decision_function(X)
+        p_anom = 1.0 / (1.0 + np.exp(scores * 4.0))
+        return np.vstack([1.0 - p_anom, p_anom]).T
+
+
 def _train_isolation_forest(split, Xtr_n, Xte_n, params):
     from sklearn.ensemble import IsolationForest
     p = {"n_estimators": 200, "contamination": 0.1, "random_state": 42, "n_jobs": -1}
@@ -147,7 +190,7 @@ def _train_isolation_forest(split, Xtr_n, Xte_n, params):
     normal_mask = split.y_train == 0
     fit_X = Xtr_n[normal_mask] if normal_mask.sum() > 10 else Xtr_n
     est.fit(fit_X)
-    return est
+    return _IsolationForestWrapper(est)
 
 
 def _train_autoencoder(split, Xtr_n, Xte_n, params):
@@ -261,17 +304,42 @@ def _train_deep(split, X_train_win, X_test_win, builder, params):
         est = NearestCentroid()
         est.fit(flat, split.y_train)
         est.input_shape_ = X_train_win.shape[1:]
-        return _DeepFallbackWrapper(est)
-    n_classes = len(np.unique(split.y_train))
-    model = builder(X_train_win.shape[1:], n_classes)
-    model.fit(X_train_win, split.y_train,
-              epochs=int(params.get("epochs", 15)), batch_size=int(params.get("batch_size", 32)), verbose=0)
-    return model
+        return _DeepFallbackWrapper(est), None
+    classes = np.unique(split.y_train)
+    class_to_idx = {int(c): idx for idx, c in enumerate(classes)}
+    y_tr_idx = np.array([class_to_idx[int(c)] for c in split.y_train])
+    y_te_idx = np.array([class_to_idx.get(int(c), 0) for c in split.y_test])
+    model = builder(X_train_win.shape[1:], len(classes))
+    val_data = (X_test_win, y_te_idx) if len(X_test_win) > 0 and set(split.y_test).issubset(set(classes)) else None
+    hist = model.fit(
+        X_train_win,
+        y_tr_idx,
+        validation_data=val_data,
+        epochs=int(params.get("epochs", 15)),
+        batch_size=int(params.get("batch_size", 32)),
+        verbose=0,
+    )
+    history_dict = {k: [float(v) for v in vals] for k, vals in hist.history.items()}
+    return _KerasClassifierWrapper(model, classes.tolist()), history_dict
+
+
+class _KerasClassifierWrapper:
+    def __init__(self, model, classes):
+        self.model = model
+        self.classes_ = np.asarray(classes)
+
+    def predict_proba(self, X):
+        return np.asarray(self.model.predict(X, verbose=0))
+
+    def predict(self, X):
+        proba = self.predict_proba(X)
+        return self.classes_[np.argmax(proba, axis=1)]
 
 
 class _DeepFallbackWrapper:
     def __init__(self, est):
         self.est = est
+        self.classes_ = est.classes_
 
     def predict(self, X):
         return self.est.predict(X.reshape(X.shape[0], -1))
@@ -279,10 +347,12 @@ class _DeepFallbackWrapper:
     def predict_proba(self, X):
         import numpy as np
         flat = X.reshape(X.shape[0], -1)
-        preds = self.est.predict(flat)
-        n = len(self.est.classes_)
-        onehot = np.eye(n)[preds]
-        return onehot
+        # Distance-based softmax over class centroids
+        centroids = self.est.centroids_
+        dists = np.linalg.norm(flat[:, None, :] - centroids[None, :, :], axis=2)
+        logits = -dists / (np.mean(dists, axis=1, keepdims=True) + 1e-6)
+        e = np.exp(logits - logits.max(axis=1, keepdims=True))
+        return e / e.sum(axis=1, keepdims=True)
 
 
 # Helpers --------------------------------------------------------------------
@@ -325,15 +395,27 @@ def train_model(name, split, X_raw_windows, feature_names, params=None):
     if needs_windows:
         if X_raw_windows is None:
             raise ValueError(f"{name} requires raw windows (X_raw_windows).")
-        win_train = X_raw_windows[: len(split.y_train)]
-        win_test = X_raw_windows[len(split.y_train):]
-        est = _train_deep(split, win_train, win_test, fn_or_builder, params)
+        if split.train_indices is not None and split.test_indices is not None:
+            win_train = X_raw_windows[split.train_indices]
+            win_test = X_raw_windows[split.test_indices]
+        else:
+            win_train = X_raw_windows[: len(split.y_train)]
+            win_test = X_raw_windows[len(split.y_train):]
+        # Train-only per-channel normalization (leakage-safe)
+        w_mean = np.nanmean(win_train, axis=(0, 1), keepdims=True)
+        w_std = np.nanstd(win_train, axis=(0, 1), keepdims=True)
+        w_mean = np.where(np.isfinite(w_mean), w_mean, 0.0)
+        w_std = np.where(np.isfinite(w_std) & (w_std > 1e-12), w_std, 1.0)
+        win_train_n = np.nan_to_num((win_train - w_mean) / w_std, nan=0.0)
+        win_test_n = np.nan_to_num((win_test - w_mean) / w_std, nan=0.0)
+        est, history_dict = _train_deep(split, win_train_n, win_test_n, fn_or_builder, params)
         model = TrainedModel(
             name=name, kind=kind, estimator=est, hyperparameters=params,
             feature_names=feature_names, classes=sorted(np.unique(split.y_train).tolist()),
-            needs_raw_windows=True, train_mean=None, train_std=None,
+            needs_raw_windows=True, train_mean=w_mean, train_std=w_std,
             train_samples=len(split.y_train), training_seconds=time.time() - t0,
-            notes="Deep model trained on normalized raw windows.",
+            training_history=history_dict,
+            notes="Deep model trained on normalized raw windows." if history_dict else "Deep model trained via sklearn NearestCentroid fallback (Keras absent).",
         )
     else:
         Xtr_n, Xte_n = prepare_tabular(split)
@@ -342,7 +424,8 @@ def train_model(name, split, X_raw_windows, feature_names, params=None):
         train_median = np.where(np.isfinite(train_median), train_median, 0.0)
         model = TrainedModel(
             name=name, kind=kind, estimator=est, hyperparameters=params,
-            feature_names=feature_names, classes=sorted(np.unique(split.y_train).tolist()),
+            feature_names=feature_names,
+            classes=[0, 9] if kind == "anomaly" else sorted(np.unique(split.y_train).tolist()),
             needs_raw_windows=False, train_mean=split.train_mean, train_std=split.train_std,
             train_median=train_median,
             train_samples=len(split.y_train), training_seconds=time.time() - t0,
